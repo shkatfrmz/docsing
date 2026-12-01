@@ -1570,8 +1570,16 @@ app.use((err, _req, res, _next) => {
 });
 
 if (require.main === module) {
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`DocySign API listening on ${PORT}`);
+  });
+  server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`Port ${PORT} is already in use. Stop whatever is using it, or set PORT in .env to another port.`);
+    } else {
+      console.error(`Could not start on port ${PORT}: ${err.message}`);
+    }
+    process.exit(1);
   });
 }
 

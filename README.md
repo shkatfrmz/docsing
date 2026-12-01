@@ -47,7 +47,7 @@ start.sh          Starts backend and frontend together
 
 ## Requirements
 
-- Node.js 20 or later
+- Node.js 20 or later (the scripts in `scripts/` install it for you)
 - npm
 
 ## Setup
@@ -61,6 +61,37 @@ npm install
 cd ../frontend
 npm install
 ```
+
+## Install and run on a server
+
+One script per operating system does everything: installs Node.js and git if they are missing, installs packages, builds the frontend, creates `.env`, and can set DocySign up to start on boot and restart if it crashes. Packages are only reinstalled, and the frontend only rebuilt, when something changed.
+
+First get the code:
+
+```bash
+git clone https://github.com/shkatfrmz/docsing.git
+cd docsing
+```
+
+Then, for your system:
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Install | `./scripts/linux/docysign.sh install` | `./scripts/macos/docysign.sh install` | `scripts\windows\docysign.cmd install` |
+| Start in this window | `./scripts/linux/docysign.sh start` | `./scripts/macos/docysign.sh start` | `scripts\windows\docysign.cmd start` |
+| Run on boot | `./scripts/linux/docysign.sh service-install` | `./scripts/macos/docysign.sh service-install` | `scripts\windows\docysign.cmd service-install` |
+| Update to the latest code | `./scripts/linux/docysign.sh update` | `./scripts/macos/docysign.sh update` | `scripts\windows\docysign.cmd update` |
+| Is it running? | `... status` | `... status` | `... status` |
+| Follow the log | `... logs` | `... logs` | `... logs` |
+| Stop running on boot | `... service-remove` | `... service-remove` | `... service-remove` |
+
+How each one works:
+
+- **Linux:** installs Node.js LTS from NodeSource on Debian, Ubuntu, Fedora, RHEL and similar (`apt-get`, `dnf`, `yum`), or from the system packages on openSUSE, Arch and Alpine. The service is a systemd unit (`docysign`) that runs as the user who installed it; logs go to `journalctl -u docysign`. Opens the port in ufw or firewalld if one is active. Needs `sudo` for those steps.
+- **macOS:** installs Node.js and git with Homebrew, installing Homebrew first if needed. The service is a launchd daemon (`app.docysign`) that starts at boot; logs go to `logs/docysign.log`. Needs your password for the service steps.
+- **Windows:** installs Node.js LTS and git with `winget`. The service is a scheduled task (`DocySign`) that runs at startup as SYSTEM, restarts the app if it stops, and logs to `logs\docysign.log`. Opens the port in Windows Firewall. Asks for administrator rights for the service steps. Run the `.cmd` file from Command Prompt or PowerShell; it bypasses the PowerShell script policy for this script only.
+
+`install` creates `.env` with `APP_URL` set to this machine's address on port 3001. Change it if people reach the server by another name or port; `.env.example` lists every other setting. Back up `backend/data` and `backend/uploads`: that is where all users, envelopes and PDFs are kept.
 
 ## Run locally
 

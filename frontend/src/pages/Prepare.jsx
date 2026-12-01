@@ -1,20 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
+import { fieldLabel, recipientColor } from "../lib/fields.js";
 
 const FIELD_TYPES = [
-  { type: "signature", label: "Signature", w: 24, h: 8 },
-  { type: "initials", label: "Initials", w: 10, h: 7 },
-  { type: "name", label: "Full name", w: 22, h: 6 },
-  { type: "date", label: "Date signed", w: 16, h: 6 },
-  { type: "text", label: "Text", w: 20, h: 6 },
-  { type: "checkbox", label: "Checkbox", w: 4, h: 4 },
+  { type: "signature", w: 24, h: 8 },
+  { type: "initials", w: 10, h: 7 },
+  { type: "name", w: 22, h: 6 },
+  { type: "date", w: 16, h: 6 },
+  { type: "text", w: 20, h: 6 },
+  { type: "checkbox", w: 4, h: 4 },
 ];
+
+const STEPS = [
+  { id: 1, label: "Recipients" },
+  { id: 2, label: "Fields" },
+  { id: 3, label: "Review and send" },
+];
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DRAG_TYPE = "application/x-docysign-field";
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
+}
+
+function ordinal(n) {
+  const rem = n % 100;
+  if (rem >= 11 && rem <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] || "th"}`;
+}
+
+function firstName(person) {
+  return String(person?.name || person?.email || "Recipient").split(/\s+/)[0];
+}
+
+function Check() {
+  return (
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 6.5l2.5 2.5L10 3.5" />
+    </svg>
+  );
 }
 
 export default function Prepare() {
@@ -22,6 +50,7 @@ export default function Prepare() {
   const nav = useNavigate();
   const { user } = useAuth();
   const [env, setEnv] = useState(null);
+  const [step, setStep] = useState(1);
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [signers, setSigners] = useState([]);
@@ -30,11 +59,12 @@ export default function Prepare() {
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
   const [contacts, setContacts] = useState([]);
+  const [currentSignerId, setCurrentSignerId] = useState("");
   const [placing, setPlacing] = useState(null);
   const [activeId, setActiveId] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState("");
+  const [savedAt, setSavedAt] = useState(null);
   // What the server last stored, to tell whether there are unsaved changes.
   const savedPayload = useRef("");
 
@@ -44,24 +74,24 @@ export default function Prepare() {
         nav(`/envelope/${id}`, { replace: true });
         return;
       }
+      const list = data.signers.length ? data.signers : [{
+        id: uid(), name: user.name, email: user.email, role: "signer", order: 1,
+      }];
       setEnv(data);
       setTitle(data.title);
       setMessage(data.message || "");
-      setSigners(data.signers.length ? data.signers : [{
-        id: uid(), name: user.name, email: user.email, role: "signer", order: 1,
-      }]);
+      setSigners(list);
       setFields(data.fields || []);
       setCc(data.cc || []);
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
+      setCurrentSignerId(list[0].id);
+      // Recipients already filled in: go straight to placing fields.
+      setStep(list.every((s) => s.name && s.email) ? 2 : 1);
       savedPayload.current = "";
     }).catch((e) => setError(e.message));
     api.contacts().then(setContacts).catch(() => {});
   }, [id, nav, user]);
-
-  const activeSigner = signers[0]
-    ? signers.find((s) => s.id === (placing?.signerId || signers[0].id)) || signers[0]
-    : null;
 
   const payload = useMemo(() => ({
     title,
@@ -88,14 +118,42 @@ export default function Prepare() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  const colorOf = (signerId) => recipientColor(Math.max(0, signers.findIndex((s) => s.id === signerId)));
+  const fieldCount = (signerId) => fields.filter((f) => f.signerId === signerId).length;
+  const currentSigner = signers.find((s) => s.id === currentSignerId) || signers[0] || null;
+  const activeField = fields.find((f) => f.id === activeId) || null;
+
+  // The same checks the server makes before sending, shown up front.
+  const problems = useMemo(() => {
+    const list = [];
+    if (!signers.length) list.push({ step: 1, text: "Add at least one recipient." });
+    signers.forEach((s, i) => {
+      const who = s.name || `Recipient ${i + 1}`;
+      if (!s.name.trim() || !s.email.trim()) list.push({ step: 1, text: `${who} needs a name and an email address.` });
+      else if (!EMAIL_RE.test(s.email.trim())) list.push({ step: 1, text: `${s.email} is not a valid email address.` });
+    });
+    const emails = signers.map((s) => s.email.trim().toLowerCase()).filter(Boolean);
+    const repeated = emails.find((e, i) => emails.indexOf(e) !== i);
+    if (repeated) list.push({ step: 1, text: `${repeated} is listed more than once.` });
+    if (!fields.length) list.push({ step: 2, text: "Place at least one field on the document." });
+    signers
+      .filter((s) => s.role !== "approver" && fields.length && !fieldCount(s.id))
+      .forEach((s) => list.push({ step: 2, text: `${s.name || s.email || "A recipient"} has nothing to sign. Place a field for them or make them an approver.` }));
+    if (expiresAt && new Date(`${expiresAt}T23:59:59`) < new Date()) {
+      list.push({ step: 1, text: "The expiration date has already passed." });
+    }
+    return list;
+  }, [signers, fields, expiresAt]);
+
   function addSigner(preset) {
-    setSigners((prev) => [...prev, {
+    const next = {
       id: uid(),
       name: preset?.name || "",
       email: preset?.email || "",
       role: "signer",
-      order: prev.length + 1,
-    }]);
+      order: signers.length + 1,
+    };
+    setSigners((prev) => [...prev, next]);
   }
 
   function moveSigner(sid, dir) {
@@ -104,27 +162,9 @@ export default function Prepare() {
       const next = idx + dir;
       if (idx < 0 || next < 0 || next >= prev.length) return prev;
       const copy = [...prev];
-      const tmp = copy[idx];
-      copy[idx] = copy[next];
-      copy[next] = tmp;
+      [copy[idx], copy[next]] = [copy[next], copy[idx]];
       return copy.map((s, i) => ({ ...s, order: i + 1 }));
     });
-  }
-
-  function addCc(preset) {
-    setCc((prev) => [...prev, {
-      id: uid(),
-      name: preset?.name || "",
-      email: preset?.email || "",
-    }]);
-  }
-
-  function updateCc(cid, patch) {
-    setCc((prev) => prev.map((c) => (c.id === cid ? { ...c, ...patch } : c)));
-  }
-
-  function removeCc(cid) {
-    setCc((prev) => prev.filter((c) => c.id !== cid));
   }
 
   function updateSigner(sid, patch) {
@@ -134,6 +174,19 @@ export default function Prepare() {
   function removeSigner(sid) {
     setSigners((prev) => prev.filter((s) => s.id !== sid));
     setFields((prev) => prev.filter((f) => f.signerId !== sid));
+    if (currentSignerId === sid) setCurrentSignerId(signers.find((s) => s.id !== sid)?.id || "");
+  }
+
+  function addCc(preset) {
+    setCc((prev) => [...prev, { id: uid(), name: preset?.name || "", email: preset?.email || "" }]);
+  }
+
+  function updateCc(cid, patch) {
+    setCc((prev) => prev.map((c) => (c.id === cid ? { ...c, ...patch } : c)));
+  }
+
+  function removeCc(cid) {
+    setCc((prev) => prev.filter((c) => c.id !== cid));
   }
 
   function updateField(fid, patch) {
@@ -145,13 +198,13 @@ export default function Prepare() {
     setActiveId((cur) => (cur === fid ? null : cur));
   }
 
-  function onPlace({ page, x, y }) {
-    if (!placing) return;
-    const spec = FIELD_TYPES.find((t) => t.type === placing.type);
+  function placeField({ type, signerId, page, x, y }) {
+    const spec = FIELD_TYPES.find((t) => t.type === type);
+    if (!spec || !signerId) return;
     const field = {
       id: uid(),
-      type: placing.type,
-      signerId: placing.signerId,
+      type,
+      signerId,
       page,
       x: Math.min(100 - spec.w, Math.max(0, x - spec.w / 2)),
       y: Math.min(100 - spec.h, Math.max(0, y - spec.h / 2)),
@@ -167,7 +220,11 @@ export default function Prepare() {
 
   useEffect(() => {
     function onKey(e) {
-      if (!activeId) return;
+      if (e.key === "Escape") {
+        setPlacing(null);
+        return;
+      }
+      if (!activeId || step !== 2) return;
       if (e.key !== "Delete" && e.key !== "Backspace") return;
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -176,29 +233,38 @@ export default function Prepare() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeId]);
+  }, [activeId, step]);
 
-  async function save(send) {
+  async function persist() {
+    await api.update(id, payload);
+    savedPayload.current = serialized;
+    setSavedAt(new Date());
+  }
+
+  async function goToStep(next) {
+    if (next === step) return;
+    setError("");
+    if (dirty) {
+      setBusy(true);
+      try {
+        await persist();
+      } catch (e) {
+        setError(e.message);
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
+    setPlacing(null);
+    setStep(next);
+    window.scrollTo(0, 0);
+  }
+
+  async function saveDraft() {
     setBusy(true);
     setError("");
-    setSaved("");
     try {
-      if (send) {
-        if (signers.some((s) => !s.name.trim() || !s.email.trim())) {
-          throw new Error("Every recipient needs a name and email");
-        }
-        if (!fields.length) throw new Error("Place at least one field on the PDF");
-      }
-      await api.update(id, payload);
-      savedPayload.current = serialized;
-      if (send) {
-        await api.send(id);
-        nav(`/envelope/${id}`);
-      } else {
-        const fresh = await api.get(id);
-        setEnv(fresh);
-        setSaved("Draft saved");
-      }
+      await persist();
     } catch (e) {
       setError(e.message);
     } finally {
@@ -206,180 +272,353 @@ export default function Prepare() {
     }
   }
 
+  async function send() {
+    setBusy(true);
+    setError("");
+    try {
+      await persist();
+      await api.send(id);
+      nav(`/envelope/${id}`);
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
   if (!env) return <div className="page">{error || "Loading…"}</div>;
 
+  const saveState = busy ? "Saving…" : dirty ? "Unsaved changes" : savedAt ? "Saved" : "";
+
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <div className="kicker">Prepare envelope</div>
-          <h1 className="serif">{title || "Untitled"}</h1>
-        </div>
-        <div className="row">
-          {dirty && <span className="meta">Unsaved changes</span>}
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => save(false)}>Save draft</button>
-          <button type="button" className="btn btn-gold" disabled={busy} onClick={() => save(true)}>Send for signature</button>
-        </div>
-      </div>
-      {error && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
-      {saved && <div className="ok" style={{ marginBottom: 12 }}>{saved}</div>}
-      <div className="layout-2">
-        <aside className="sidebar card">
-          <label className="label">Document title</label>
-          <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
-          <label className="label">Message to signers</label>
-          <textarea className="textarea" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Please review and sign." />
-
-          <label className="label">Routing</label>
-          <label className="check-label" style={{ marginBottom: 10 }}>
-            <input type="checkbox" checked={signingOrder} onChange={(e) => setSigningOrder(e.target.checked)} />
-            Sign in order (sequential)
-          </label>
-          <label className="label">Expires (optional)</label>
-          <input
-            className="input"
-            type="date"
-            min={new Date().toISOString().slice(0, 10)}
-            value={expiresAt}
-            onChange={(e) => setExpiresAt(e.target.value)}
-          />
-
-          <label className="label">Recipients</label>
-          {signers.map((s, i) => (
-            <div key={s.id} className="signer-item">
-              <input className="input" placeholder="Full name" value={s.name} onChange={(e) => updateSigner(s.id, { name: e.target.value })} />
-              <div style={{ height: 8 }} />
-              <input className="input" type="email" placeholder="Email" value={s.email} onChange={(e) => updateSigner(s.id, { email: e.target.value })} />
-              <div style={{ height: 8 }} />
-              <select className="input" value={s.role} onChange={(e) => updateSigner(s.id, { role: e.target.value })}>
-                <option value="signer">Needs to sign</option>
-                <option value="approver">Needs to approve</option>
-              </select>
-              <div className="row" style={{ marginTop: 8 }}>
-                {signingOrder && (
-                  <>
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={i === 0} onClick={() => moveSigner(s.id, -1)}>Up</button>
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={i === signers.length - 1} onClick={() => moveSigner(s.id, 1)}>Down</button>
-                  </>
-                )}
-                {signers.length > 1 && (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeSigner(s.id)}>Remove</button>
-                )}
-              </div>
-              <div className="hint">{signingOrder ? `Signs ${i + 1}${i === 0 ? "st" : i === 1 ? "nd" : i === 2 ? "rd" : "th"}` : `Recipient ${i + 1}`}</div>
-            </div>
+    <div className="prep-shell">
+      <header className="prep-bar">
+        <Link to="/app" className="prep-back">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3L5 8l5 5" /></svg>
+          Workspace
+        </Link>
+        <div className="prep-title">{title || "Untitled"}</div>
+        <nav aria-label="Steps" className="prep-steps">
+          {STEPS.map((s, i) => (
+            <span key={s.id} className="prep-step-wrap">
+              {i > 0 && <span className="prep-step-line" aria-hidden="true" />}
+              <button
+                type="button"
+                className={`prep-step ${step === s.id ? "is-current" : ""} ${step > s.id ? "is-done" : ""}`}
+                aria-current={step === s.id ? "step" : undefined}
+                disabled={busy}
+                onClick={() => goToStep(s.id)}
+              >
+                <span className="prep-step-num">{step > s.id ? <Check /> : s.id}</span>
+                <span className="prep-step-label">{s.label}</span>
+              </button>
+            </span>
           ))}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => addSigner()}>Add recipient</button>
-          {!!contacts.length && (
-            <select
-              className="input"
-              style={{ marginTop: 8 }}
-              defaultValue=""
-              onChange={(e) => {
-                const c = contacts.find((x) => x.id === e.target.value);
-                if (c) addSigner(c);
-                e.target.value = "";
-              }}
-            >
-              <option value="">Add from contacts…</option>
-              {contacts.map((c) => (
-                <option key={c.id} value={c.id}>{c.name} ({c.email})</option>
-              ))}
-            </select>
+        </nav>
+        <div className="prep-actions">
+          {saveState && <span className="meta">{saveState}</span>}
+          {dirty && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={saveDraft}>Save draft</button>
           )}
+          {step > 1 && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => goToStep(step - 1)}>Back</button>
+          )}
+          {step < 3 ? (
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => goToStep(step + 1)}>
+              Next: {STEPS[step].label}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={busy || problems.length > 0} onClick={send}>
+              {busy ? "Sending…" : "Send for signature"}
+            </button>
+          )}
+        </div>
+      </header>
 
-          <label className="label">Carbon copy</label>
-          <p className="hint">CC recipients get notified but do not sign.</p>
-          {cc.map((c) => (
-            <div key={c.id} className="signer-item">
-              <input className="input" placeholder="Name" value={c.name} onChange={(e) => updateCc(c.id, { name: e.target.value })} />
-              <div style={{ height: 8 }} />
-              <input className="input" type="email" placeholder="Email" value={c.email} onChange={(e) => updateCc(c.id, { email: e.target.value })} />
-              <button type="button" className="btn btn-ghost btn-sm" style={{ marginTop: 8 }} onClick={() => removeCc(c.id)}>Remove</button>
+      {error && <div className="prep-error error" role="alert">{error}</div>}
+
+      {step === 1 && (
+        <div className="prep-form">
+          <section className="card">
+            <h2 className="prep-h">Who needs to sign?</h2>
+            <label className="check-label" style={{ marginBottom: 12 }}>
+              <input type="checkbox" checked={signingOrder} onChange={(e) => setSigningOrder(e.target.checked)} />
+              Sign in order: each person gets the document after the one before them finishes
+            </label>
+            <ol className="prep-recipients">
+              {signers.map((s, i) => (
+                <li key={s.id} className="prep-recipient" style={{ "--rc": colorOf(s.id) }}>
+                  <span className="prep-recipient-dot" aria-hidden="true">{i + 1}</span>
+                  <div className="prep-recipient-fields">
+                    <label className="sr-only" htmlFor={`rn-${s.id}`}>Name of recipient {i + 1}</label>
+                    <input id={`rn-${s.id}`} className="input" placeholder="Full name" value={s.name} onChange={(e) => updateSigner(s.id, { name: e.target.value })} />
+                    <label className="sr-only" htmlFor={`re-${s.id}`}>Email of recipient {i + 1}</label>
+                    <input id={`re-${s.id}`} className="input" type="email" placeholder="Email" value={s.email} onChange={(e) => updateSigner(s.id, { email: e.target.value })} />
+                    <label className="sr-only" htmlFor={`rr-${s.id}`}>Role of recipient {i + 1}</label>
+                    <select id={`rr-${s.id}`} className="input" value={s.role} onChange={(e) => updateSigner(s.id, { role: e.target.value })}>
+                      <option value="signer">Needs to sign</option>
+                      <option value="approver">Needs to approve</option>
+                    </select>
+                  </div>
+                  <div className="prep-recipient-tools">
+                    {signingOrder && <span className="meta">Signs {ordinal(i + 1)}</span>}
+                    {signingOrder && (
+                      <>
+                        <button type="button" className="btn btn-ghost btn-sm" aria-label={`Move ${s.name || "recipient"} up`} disabled={i === 0} onClick={() => moveSigner(s.id, -1)}>Up</button>
+                        <button type="button" className="btn btn-ghost btn-sm" aria-label={`Move ${s.name || "recipient"} down`} disabled={i === signers.length - 1} onClick={() => moveSigner(s.id, 1)}>Down</button>
+                      </>
+                    )}
+                    {signers.length > 1 && (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeSigner(s.id)}>Remove</button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <div className="row" style={{ marginTop: 12 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => addSigner()}>Add recipient</button>
+              {!!contacts.length && (
+                <select
+                  className="input"
+                  style={{ width: "auto", minWidth: 220 }}
+                  aria-label="Add a recipient from contacts"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const c = contacts.find((x) => x.id === e.target.value);
+                    if (c) addSigner(c);
+                    e.target.value = "";
+                  }}
+                >
+                  <option value="">Add from contacts…</option>
+                  {contacts.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name} ({c.email})</option>
+                  ))}
+                </select>
+              )}
             </div>
-          ))}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => addCc()}>Add CC</button>
+          </section>
 
-          <label className="label">Place a field</label>
-          <p className="hint">Select a field, then click the PDF. Drag a placed field to move it, or drag its corner to resize.</p>
-          {signers.map((s) => (
-            <div key={s.id} style={{ marginBottom: 10 }}>
-              <div className="hint" style={{ marginBottom: 6 }}>{s.name || s.email || "Unnamed recipient"}</div>
-              {FIELD_TYPES.map((t) => (
+          <section className="card">
+            <h2 className="prep-h">Send a copy to (optional)</h2>
+            <p className="meta" style={{ marginTop: 0 }}>They are kept informed and get the signed PDF, but do not sign.</p>
+            {cc.map((c, i) => (
+              <div key={c.id} className="prep-cc">
+                <label className="sr-only" htmlFor={`cn-${c.id}`}>Name of copy recipient {i + 1}</label>
+                <input id={`cn-${c.id}`} className="input" placeholder="Name" value={c.name} onChange={(e) => updateCc(c.id, { name: e.target.value })} />
+                <label className="sr-only" htmlFor={`ce-${c.id}`}>Email of copy recipient {i + 1}</label>
+                <input id={`ce-${c.id}`} className="input" type="email" placeholder="Email" value={c.email} onChange={(e) => updateCc(c.id, { email: e.target.value })} />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeCc(c.id)}>Remove</button>
+              </div>
+            ))}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => addCc()}>Add a copy recipient</button>
+          </section>
+
+          <section className="card">
+            <h2 className="prep-h">Details</h2>
+            <label className="label" htmlFor="prep-title">Document title</label>
+            <input id="prep-title" className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <label className="label" htmlFor="prep-message" style={{ marginTop: 12 }}>Message to recipients</label>
+            <textarea id="prep-message" className="textarea" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Please review and sign." />
+            <label className="label" htmlFor="prep-expiry" style={{ marginTop: 12 }}>Expires (optional)</label>
+            <input
+              id="prep-expiry"
+              className="input"
+              type="date"
+              style={{ maxWidth: 240 }}
+              min={new Date().toISOString().slice(0, 10)}
+              value={expiresAt}
+              onChange={(e) => setExpiresAt(e.target.value)}
+            />
+          </section>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="prep-layout">
+          <aside className="prep-side">
+            <section>
+              <h2 className="sign-side-title">Placing fields for</h2>
+              {signers.map((s, i) => (
                 <button
                   type="button"
-                  key={t.type}
-                  className="field-chip"
-                  style={{
-                    width: "100%",
-                    borderStyle: placing?.type === t.type && placing?.signerId === s.id ? "solid" : "dashed",
-                    opacity: placing && placing.signerId !== s.id ? 0.55 : 1,
+                  key={s.id}
+                  className={`prep-who ${currentSigner && currentSigner.id === s.id ? "is-current" : ""}`}
+                  style={{ "--rc": colorOf(s.id) }}
+                  aria-pressed={currentSigner && currentSigner.id === s.id}
+                  onClick={() => {
+                    setCurrentSignerId(s.id);
+                    if (placing) setPlacing({ ...placing, signerId: s.id });
                   }}
-                  onClick={() => setPlacing({ type: t.type, signerId: s.id })}
                 >
-                  <span>{t.label}</span>
-                  <span>{placing?.type === t.type && placing?.signerId === s.id ? "Click page" : "Add"}</span>
+                  <span className="prep-who-dot" aria-hidden="true" />
+                  <span className="prep-who-text">
+                    <span className="prep-who-name">{s.name || s.email || `Recipient ${i + 1}`}</span>
+                    <span className="prep-who-meta">
+                      {signingOrder ? `Signs ${ordinal(i + 1)} · ` : ""}
+                      {s.role === "approver" ? "Approver · " : ""}
+                      {fieldCount(s.id)} {fieldCount(s.id) === 1 ? "field" : "fields"}
+                    </span>
+                  </span>
                 </button>
               ))}
-            </div>
-          ))}
-          {placing && (
-            <div className="ok">
-              Click on the PDF to drop a {placing.type} field for {activeSigner?.name || "this signer"}.
-            </div>
-          )}
-          {!!fields.length && (
-            <>
-              <label className="label">Placed fields</label>
-              {fields.map((f) => {
-                const signer = signers.find((s) => s.id === f.signerId);
-                return (
-                  <div
-                    key={f.id}
-                    className="field-chip"
-                    style={{ width: "100%", gap: 8, borderStyle: activeId === f.id ? "solid" : undefined }}
-                  >
+            </section>
+
+            <section>
+              <h2 className="sign-side-title">Add a field</h2>
+              <div className="prep-palette">
+                {FIELD_TYPES.map((t) => {
+                  const on = placing && placing.type === t.type;
+                  return (
                     <button
                       type="button"
-                      style={{ background: "none", border: 0, padding: 0, textAlign: "left", flex: 1, cursor: "pointer", fontWeight: 600 }}
-                      onClick={() => setActiveId(f.id)}
+                      key={t.type}
+                      className={`prep-tool ${on ? "is-on" : ""}`}
+                      aria-pressed={!!on}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(DRAG_TYPE, t.type);
+                        e.dataTransfer.effectAllowed = "copy";
+                      }}
+                      onClick={() => setPlacing(on ? null : { type: t.type, signerId: currentSigner?.id })}
                     >
-                      {f.type} · {signer?.name || "signer"} · p{f.page}
+                      {fieldLabel(t.type)}
                     </button>
-                    <label className="check-label" title="Signers must fill required fields before they can finish">
-                      <input
-                        type="checkbox"
-                        checked={f.required !== false}
-                        onChange={(e) => updateField(f.id, { required: e.target.checked })}
-                      />
-                      Required
-                    </label>
-                    <button type="button" className="btn btn-danger btn-sm" onClick={() => removeField(f.id)}>
-                      Delete
+                  );
+                })}
+              </div>
+              <p className="hint" style={{ margin: 0 }}>
+                {placing
+                  ? `Click the page to place a ${fieldLabel(placing.type).toLowerCase()} field for ${firstName(currentSigner)}. Esc cancels.`
+                  : "Drag a field onto the page, or click one and then click the page."}
+              </p>
+            </section>
+
+            {activeField && (
+              <section className="prep-selected">
+                <h2 className="prep-selected-title">Selected: {fieldLabel(activeField.type)}</h2>
+                <label className="label" htmlFor="sel-assignee" style={{ margin: 0 }}>Assigned to</label>
+                <select
+                  id="sel-assignee"
+                  className="input"
+                  value={activeField.signerId}
+                  onChange={(e) => updateField(activeField.id, { signerId: e.target.value })}
+                >
+                  {signers.map((s, i) => (
+                    <option key={s.id} value={s.id}>{s.name || s.email || `Recipient ${i + 1}`}</option>
+                  ))}
+                </select>
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={activeField.required !== false}
+                    onChange={(e) => updateField(activeField.id, { required: e.target.checked })}
+                  />
+                  Required to finish
+                </label>
+                <button type="button" className="btn btn-danger btn-sm" onClick={() => removeField(activeField.id)}>Remove field</button>
+              </section>
+            )}
+          </aside>
+
+          <main className="prep-doc">
+            <div className="prep-doc-meta">
+              <span>{fields.length} {fields.length === 1 ? "field" : "fields"} placed</span>
+              <span>Drag to move · corner to resize · Delete to remove</span>
+            </div>
+            <PdfViewer
+              src={`/api/envelopes/${id}/original`}
+              fields={fields}
+              activeId={activeId}
+              interactive
+              placing={!!placing}
+              onSelect={(f) => setActiveId(f.id)}
+              onMove={updateField}
+              onResize={updateField}
+              onPlace={({ page, x, y }) => placing && placeField({ ...placing, page, x, y })}
+              onDropField={({ type, page, x, y }) => placeField({ type, signerId: currentSigner?.id, page, x, y })}
+              onDelete={removeField}
+              colorFor={(f) => colorOf(f.signerId)}
+              renderValue={(f) => `${fieldLabel(f.type)} · ${firstName(signers.find((s) => s.id === f.signerId))}`}
+            />
+          </main>
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="prep-form">
+          {problems.length > 0 ? (
+            <section className="card prep-problems" role="alert">
+              <h2 className="prep-h">Fix before sending</h2>
+              <ul>
+                {problems.map((p) => (
+                  <li key={p.text}>
+                    <span>{p.text}</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => goToStep(p.step)}>
+                      Go to {STEPS[p.step - 1].label}
                     </button>
-                  </div>
-                );
-              })}
-            </>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : (
+            <section className="card prep-ready">
+              <h2 className="prep-h">Ready to send</h2>
+              <p className="meta" style={{ margin: 0 }}>
+                {signingOrder
+                  ? `${firstName(signers[0])} gets an email first. Each next person is emailed when the one before them finishes.`
+                  : "Everyone below gets an email with their own signing link now."}
+              </p>
+            </section>
           )}
-        </aside>
-        <PdfViewer
-          src={`/api/envelopes/${id}/original`}
-          fields={fields}
-          activeId={activeId}
-          interactive
-          placing={!!placing}
-          onSelect={(f) => setActiveId(f.id)}
-          onMove={updateField}
-          onResize={updateField}
-          onPlace={onPlace}
-          onDelete={removeField}
-          renderValue={(f) => {
-            const signer = signers.find((s) => s.id === f.signerId);
-            return `${f.type} · ${signer?.name || "signer"}`;
-          }}
-        />
-      </div>
+
+          <section className="card">
+            <div className="prep-review-head">
+              <h2 className="prep-h">{title || "Untitled"}</h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => goToStep(1)}>Edit</button>
+            </div>
+            <dl className="prep-review">
+              <dt>File</dt><dd>{env.fileName}</dd>
+              <dt>Message</dt><dd>{message || "No message"}</dd>
+              <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
+              <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
+            </dl>
+          </section>
+
+          <section className="card">
+            <div className="prep-review-head">
+              <h2 className="prep-h">Recipients</h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => goToStep(2)}>Edit fields</button>
+            </div>
+            <ol className="prep-review-people">
+              {signers.map((s, i) => (
+                <li key={s.id} style={{ "--rc": colorOf(s.id) }}>
+                  <span className="prep-recipient-dot" aria-hidden="true">{i + 1}</span>
+                  <span className="prep-review-person">
+                    <strong>{s.name || "No name"}</strong>
+                    <span className="meta">{s.email || "No email"}</span>
+                  </span>
+                  <span className="meta">
+                    {s.role === "approver" ? "Approves" : "Signs"} · {fieldCount(s.id)} {fieldCount(s.id) === 1 ? "field" : "fields"}
+                  </span>
+                </li>
+              ))}
+            </ol>
+            {!!cc.length && (
+              <p className="meta" style={{ marginBottom: 0 }}>
+                Copy to {cc.map((c) => c.name || c.email).join(", ")}
+              </p>
+            )}
+          </section>
+
+          <button
+            type="button"
+            className="btn btn-primary prep-send"
+            disabled={busy || problems.length > 0}
+            onClick={send}
+          >
+            {busy ? "Sending…" : "Send for signature"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

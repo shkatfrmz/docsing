@@ -27,6 +27,9 @@ export default function PdfViewer({
   interactive = false,
   placing = false,
   renderValue,
+  nextId,
+  colorFor,
+  onDropField,
 }) {
   const [pages, setPages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -79,6 +82,20 @@ export default function PdfViewer({
       if (doc) doc.destroy();
     };
   }, [src]);
+
+  // A field type dragged from the palette and dropped on a page.
+  function handleDrop(e, page) {
+    const type = e.dataTransfer.getData("application/x-docysign-field");
+    if (!type || !onDropField) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    onDropField({
+      type,
+      page,
+      x: ((e.clientX - rect.left) / rect.width) * 100,
+      y: ((e.clientY - rect.top) / rect.height) * 100,
+    });
+  }
 
   function handleClick(e, page) {
     if (!interactive || !onPlace) return;
@@ -143,25 +160,33 @@ export default function PdfViewer({
           className="pdf-page"
           style={{ width: p.width, aspectRatio: `${p.width} / ${p.height}` }}
           onClick={(e) => handleClick(e, p.page)}
+          onDragOver={onDropField ? (e) => e.preventDefault() : undefined}
+          onDrop={onDropField ? (e) => handleDrop(e, p.page) : undefined}
         >
           <img src={p.url} alt={`Page ${p.page}`} draggable={false} />
           {fields
             .filter((f) => f.page === p.page)
-            .map((f) => (
+            .map((f) => {
+              const color = colorFor ? colorFor(f) : "";
+              return (
               <div
                 key={f.id}
+                data-field-id={f.id}
                 className={[
                   "field-box",
                   activeId === f.id ? "active" : "",
                   f.value ? "filled" : "",
                   interactive ? "movable" : "",
                   f.required === false ? "optional" : "",
+                  nextId === f.id ? "next" : "",
+                  color ? "tinted" : "",
                 ].join(" ")}
                 style={{
                   left: `${f.x}%`,
                   top: `${f.y}%`,
                   width: `${f.w}%`,
                   height: `${f.h}%`,
+                  ...(color ? { "--field-color": color } : {}),
                 }}
                 role={onSelect ? "button" : undefined}
                 tabIndex={onSelect ? 0 : undefined}
@@ -203,7 +228,8 @@ export default function PdfViewer({
                   />
                 )}
               </div>
-            ))}
+              );
+            })}
         </div>
       ))}
       {loading && <div className="hint">Rendering more pages…</div>}

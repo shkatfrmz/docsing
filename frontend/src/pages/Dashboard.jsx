@@ -13,7 +13,10 @@ function badgeClass(status) {
 }
 
 function EnvelopeCard({ env, userEmail, onDuplicate }) {
-  const mine = env.signers.find((s) => s.email.toLowerCase() === userEmail && s.token && s.status === "pending");
+  // Only an envelope that is out for signature can be signed.
+  const mine = env.status === "sent"
+    ? env.signers.find((s) => s.email.toLowerCase() === userEmail && s.token && s.status === "pending")
+    : null;
   const signedByMe = env.signers.find((s) => s.email.toLowerCase() === userEmail && s.status === "signed");
   return (
     <div className="card">

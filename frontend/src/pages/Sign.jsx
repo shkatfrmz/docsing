@@ -5,6 +5,7 @@ import { useAuth } from "../auth.jsx";
 import Logo from "../components/Logo.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import SignaturePad from "../components/SignaturePad.jsx";
+import { FIELD_ACTIONS, byPosition, fieldLabel } from "../lib/fields.js";
 
 export default function Sign() {
   const { token } = useParams();
@@ -43,7 +44,7 @@ export default function Sign() {
 
   const fields = useMemo(() => {
     if (!info) return [];
-    return info.fields.map((f) => ({ ...f, value: values[f.id] || "" }));
+    return info.fields.map((f) => ({ ...f, value: values[f.id] || "" })).sort(byPosition);
   }, [info, values]);
 
   const closed = done || declined || !info || info.waitingOnPrior || info.status !== "sent";
@@ -198,35 +199,69 @@ export default function Sign() {
   const sameAccount = !!(user && user.email === invitedEmail);
   const signupQs = `email=${encodeURIComponent(invitedEmail)}&name=${encodeURIComponent(info.signer.name || "")}&next=${encodeURIComponent(`/sign/${token}`)}`;
 
+  const canAct = !closed;
+  const filledCount = fields.filter((f) => values[f.id]).length;
+  // The next required field still empty, in reading order.
+  const nextField = fields.find((f) => f.required !== false && !values[f.id]) || null;
+  const progress = fields.length ? Math.round((filledCount / fields.length) * 100) : 100;
+  const isApprover = info.signer.role === "approver";
+  const finishLabel = isApprover && !fields.length ? "Approve" : "Finish signing";
+  const primaryLabel = busy ? "Submitting…" : nextField ? FIELD_ACTIONS[nextField.type] || "Next field" : finishLabel;
+
+  function goTo(f) {
+    const el = document.querySelector(`[data-field-id="${f.id}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    openField(f);
+  }
+
+  function primary() {
+    if (nextField) goTo(nextField);
+    else finish();
+  }
+
+  function partyChip(s) {
+    const me = s.id === info.signer.id;
+    if (s.status === "signed") return ["is-done", s.role === "approver" ? "Approved" : "Signed"];
+    if (s.status === "declined") return ["is-bad", "Declined"];
+    if (me && canAct) return ["is-turn", "Your turn"];
+    if (info.signingOrder && info.currentSigner && info.currentSigner.id === s.id) return ["is-wait", "Signing now"];
+    return ["is-wait", "Waiting"];
+  }
+
+  const progressBar = (
+    <div className="sign-progress" aria-label={`${filledCount} of ${fields.length} fields filled`}>
+      <div className="sign-progress-track"><div className="sign-progress-fill" style={{ width: `${progress}%` }} /></div>
+      <span>{fields.length ? `${filledCount} of ${fields.length} filled` : "Nothing to fill in"}</span>
+    </div>
+  );
+
   return (
-    <div>
-      <header className="topbar">
-        <Link to="/" className="brand">
-          <Logo size={28} />
+    <div className={`sign-shell ${canAct ? "has-dock" : ""}`}>
+      <header className="sign-bar">
+        <Link to="/" className="brand" aria-label="DocySign home">
+          <Logo size={30} withWordmark={false} />
         </Link>
-        <div className="meta">
-          Signing as {info.signer.name} ({info.signer.email})
-          {!info.hasAccount && !user && " · no account needed"}
-        </div>
-      </header>
-      <div className="page">
-        <div className="page-head">
-          <div>
-            <div className="kicker">Review and sign</div>
-            <h1 className="serif">{info.title}</h1>
-            {info.message && <p>{info.message}</p>}
+        <div className="sign-bar-title">
+          <div className="sign-bar-name">{info.title}</div>
+          <div className="sign-bar-sub">
+            {info.senderName ? `From ${info.senderName} · ` : ""}
+            {isApprover ? "Approving" : "Signing"} as {info.signer.name || info.signer.email}
           </div>
-          {!done && !declined && !info.waitingOnPrior && info.status === "sent" && (
-            <div className="row" style={{ flexWrap: "wrap" }}>
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setShowDecline(true)}>
-                Decline
-              </button>
-              <button type="button" className="btn btn-gold" disabled={busy} onClick={finish}>
-                {busy ? "Submitting…" : "Finish signing"}
-              </button>
-            </div>
-          )}
         </div>
+        {canAct && <div className="sign-bar-progress">{progressBar}</div>}
+        {canAct && (
+          <button type="button" className="sign-decline" disabled={busy} onClick={() => setShowDecline(true)}>
+            Decline
+          </button>
+        )}
+        {canAct && (
+          <button type="button" className="btn btn-primary sign-bar-primary" disabled={busy} onClick={primary}>
+            {primaryLabel}
+          </button>
+        )}
+      </header>
+
+      <div className="sign-notices">
         {error && !active && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
         {info.status === "expired" && (
           <div className="card" style={{ marginBottom: 16 }}>
@@ -299,39 +334,83 @@ export default function Sign() {
             </div>
           </div>
         )}
-        <div className="layout-2">
-          <aside className="sidebar card">
-            <h3>Your fields</h3>
-            {!fields.length && <p className="meta">Nothing to fill in. Review the document, then finish.</p>}
-            {!!fields.length && !closed && (
-              <p className="meta" style={{ marginBottom: 8 }}>
-                {fields.filter((f) => values[f.id]).length} of {fields.length} filled
-              </p>
-            )}
-            {fields.map((f) => (
-              <button
-                type="button"
-                key={f.id}
-                className="field-chip"
-                onClick={() => openField(f)}
-                disabled={closed}
-              >
-                <span>{f.type}</span>
-                <span>{values[f.id] ? "Filled" : f.required === false ? "Optional" : "Required"}</span>
-              </button>
-            ))}
-            {!closed && <div className="hint">Click a field here or on the document, then adopt your signature.</div>}
-            <label className="label">All parties</label>
-            {info.allSigners.map((s) => (
-              <div key={s.id} className="meta" style={{ marginBottom: 6 }}>
-                {s.order}. {s.name} — {s.status}
-              </div>
-            ))}
-          </aside>
+      </div>
+
+      <div className="sign-layout">
+        <aside className="sign-side">
+          {!!fields.length && (
+            <section>
+              <h2 className="sign-side-title">Your fields</h2>
+              <ol className="sign-steps">
+                {fields.map((f, i) => {
+                  const filled = !!values[f.id];
+                  const isNext = canAct && nextField && nextField.id === f.id;
+                  return (
+                    <li key={f.id}>
+                      <button
+                        type="button"
+                        className={`sign-step ${filled ? "is-done" : ""} ${isNext ? "is-next" : ""}`}
+                        onClick={() => goTo(f)}
+                        disabled={!canAct}
+                      >
+                        <span className="sign-step-mark" aria-hidden="true">
+                          {filled ? (
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 6.5l2.5 2.5L10 3.5" /></svg>
+                          ) : i + 1}
+                        </span>
+                        <span className="sign-step-text">
+                          <span className="sign-step-name">{fieldLabel(f.type)}</span>
+                          <span className="sign-step-state">
+                            {filled ? "Done" : isNext ? "Up next · required" : f.required === false ? "Optional" : "Required"}
+                          </span>
+                        </span>
+                        {filled && canAct && <span className="sign-step-change">Change</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )}
+          {!fields.length && canAct && (
+            <section>
+              <h2 className="sign-side-title">{isApprover ? "Your approval" : "Your part"}</h2>
+              <p className="meta">Nothing to fill in. Review the document, then choose {finishLabel}.</p>
+            </section>
+          )}
+
+          <section>
+            <h2 className="sign-side-title">Everyone on this document</h2>
+            <ul className="sign-parties">
+              {[...info.allSigners].sort((a, b) => (a.order || 0) - (b.order || 0)).map((s) => {
+                const [tone, label] = partyChip(s);
+                return (
+                  <li key={s.id}>
+                    <span>
+                      {info.signingOrder ? `${s.order}. ` : ""}{s.name}
+                      {s.id === info.signer.id ? " (you)" : ""}
+                    </span>
+                    <span className={`chip ${tone}`}>{label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          {info.message && (
+            <section className="sign-message">
+              <h2 className="sign-side-title">Message{info.senderName ? ` from ${info.senderName.split(" ")[0]}` : ""}</h2>
+              <p>{info.message}</p>
+            </section>
+          )}
+        </aside>
+
+        <main className="sign-doc">
           <PdfViewer
             src={`/api/sign/${token}/file${completed ? "?final=1" : ""}`}
             fields={completed ? [] : fields}
             activeId={active?.id}
+            nextId={canAct && nextField ? nextField.id : undefined}
             onSelect={openField}
             renderValue={(f) => {
               if (f.type === "checkbox") {
@@ -340,17 +419,26 @@ export default function Sign() {
               if (f.value && f.value.startsWith("data:image")) {
                 return <img src={f.value} alt="" style={{ width: "100%", height: "100%", objectFit: "contain" }} />;
               }
-              return f.value || f.type;
+              return f.value || fieldLabel(f.type);
             }}
           />
-        </div>
+        </main>
       </div>
+
+      {canAct && (
+        <footer className="sign-dock">
+          {progressBar}
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={primary}>
+            {primaryLabel}
+          </button>
+        </footer>
+      )}
 
       {active && !closed && (
         <div className="modal-back" onClick={() => setActive(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="kicker">Fill field</div>
-            <h2 className="serif" style={{ margin: "6px 0 14px" }}>{active.type}</h2>
+            <h2 className="serif" style={{ margin: "6px 0 14px" }}>{fieldLabel(active.type)}</h2>
             {(active.type === "signature" || active.type === "initials") && (
               <>
                 <div className="row" style={{ marginBottom: 10 }}>

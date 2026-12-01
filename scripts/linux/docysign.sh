@@ -121,9 +121,15 @@ port() { local p; p="$(env_value PORT)"; echo "${p:-3001}"; }
 
 ensure_env() {
   [ -f "$ROOT/.env" ] && return
-  local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  # The address used to reach other networks, so not docker0 or a VPN.
+  local ip=""
+  if command -v ip >/dev/null 2>&1; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+  fi
+  [ -n "$ip" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
   ip="${ip:-localhost}"
-  say "Creating .env with APP_URL=http://${ip}:3001 (edit it if this machine has a different public address)"
+  say "Creating .env with APP_URL=http://${ip}:3001"
+  say "If people reach this server by another address or name, change APP_URL in $ROOT/.env"
   # Only the address and port: everything else (mail, sign-in) is optional and
   # listed in .env.example. Copying that file would set its placeholder values.
   printf '%s\n' \

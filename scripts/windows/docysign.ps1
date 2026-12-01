@@ -145,17 +145,28 @@ function Get-Port {
   if ($p) { return $p } else { return "3001" }
 }
 
+# This machine's address on the local network: the adapter with a default
+# gateway, skipping virtual ones (Hyper-V, WSL, VPN, VirtualBox, VMware...).
+function Get-LanAddress {
+  $virtual = 'vEthernet|Hyper-V|WSL|VirtualBox|VMware|Loopback|Bluetooth|TAP|Tailscale|ZeroTier|WireGuard|Docker'
+  try {
+    $configs = Get-NetIPConfiguration -ErrorAction Stop | Where-Object {
+      $_.IPv4DefaultGateway -and $_.IPv4Address -and $_.NetAdapter.Status -eq 'Up' -and
+      $_.InterfaceAlias -notmatch $virtual -and $_.InterfaceDescription -notmatch $virtual
+    }
+    $best = $configs | Sort-Object { $_.IPv4DefaultGateway[0].RouteMetric + $_.NetIPv4Interface.InterfaceMetric } | Select-Object -First 1
+    if ($best) { return @($best.IPv4Address)[0].IPAddress }
+  } catch {}
+  return $null
+}
+
 function Ensure-Env {
   $envFile = Join-Path $Root ".env"
   if (Test-Path $envFile) { return }
-  $ip = $null
-  try {
-    $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-      Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
-      Sort-Object InterfaceMetric | Select-Object -First 1 -ExpandProperty IPAddress
-  } catch {}
+  $ip = Get-LanAddress
   if (-not $ip) { $ip = "localhost" }
-  Say "Creating .env with APP_URL=http://${ip}:3001 (edit it if this machine has a different public address)"
+  Say "Creating .env with APP_URL=http://${ip}:3001"
+  Say "If people reach this server by another address or name, change APP_URL in $envFile"
   # Only the address and port: everything else (mail, sign-in) is optional and
   # listed in .env.example. Copying that file would set its placeholder values.
   Write-Text $envFile ("# DocySign settings. See .env.example for every option.`r`nAPP_URL=http://${ip}:3001`r`nPORT=3001`r`n")

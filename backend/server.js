@@ -1317,9 +1317,11 @@ app.get("/api/sign/:token", (req, res) => {
     addAudit(envelope, signer.name, `Opened the document (IP ${clientInfo(req).ip})`);
     store.saveEnvelope(envelope);
   }
+  const owner = store.getUser(envelope.ownerId);
   res.json({
     envelopeId: envelope.id,
     title: envelope.title,
+    senderName: owner ? owner.name : "",
     message: envelope.message,
     status: envelope.status,
     fileName: envelope.fileName,

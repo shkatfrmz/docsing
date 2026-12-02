@@ -22,7 +22,7 @@ DocySign is a DocuSign-style web app for sending PDF documents out for electroni
 - Inbox of documents waiting on you
 - Completed library shared with every party on the envelope
 - Preview, print, and download the original or stamped PDF
-- Certificate of completion and audit trail when everyone has signed, with each signer's time and IP address and a SHA-256 of the original document
+- Audit trail on every envelope: who opened and signed it, when, and from which IP address. An optional certificate page can be added to signed PDFs with `DOCYSIGN_CERTIFICATE_PAGE=true`
 - Names, titles and field values in any script (Arabic, Hebrew, Cyrillic, Greek...) are stamped correctly, including right-to-left text
 - Works on rotated and cropped PDF pages; fields can be moved, resized and marked optional
 - Signing works with mouse, touch and pen

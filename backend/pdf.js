@@ -218,6 +218,10 @@ function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
+function certificatePageEnabled() {
+  return /^(1|true|yes|on)$/i.test(String(process.env.DOCYSIGN_CERTIFICATE_PAGE || "").trim());
+}
+
 async function stampEnvelope(envelope, originalPath, outputPath) {
   const bytes = fs.readFileSync(originalPath);
   const pdf = await PDFDocument.load(bytes);
@@ -291,7 +295,9 @@ async function stampEnvelope(envelope, originalPath, outputPath) {
     }
   }
 
-  await drawCertificate(pdf, kit, envelope, sha256(bytes));
+  // The certificate page is off unless DOCYSIGN_CERTIFICATE_PAGE=true. The
+  // audit trail is always kept on the envelope in DocySign.
+  if (certificatePageEnabled()) await drawCertificate(pdf, kit, envelope, sha256(bytes));
 
   const out = await pdf.save();
   const tmp = `${outputPath}.tmp`;

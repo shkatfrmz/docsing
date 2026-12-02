@@ -1515,7 +1515,7 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     envelope.status = "completed";
     envelope.completedAt = new Date().toISOString();
     envelope.signedFile = `${envelope.id}-signed.pdf`;
-    addAudit(envelope, "DocySign", "All parties signed. Certificate of completion attached.");
+    addAudit(envelope, "DocySign", "All parties signed. Signed PDF ready.");
     try {
       await stampEnvelope(
         envelope,

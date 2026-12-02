@@ -222,7 +222,7 @@ test("email links use the sender's address, never one supplied by a signer", asy
   assert.match(otherMail.data[0].link, /^https:\/\/docs\.example\.com\/sign\//);
 });
 
-test("signing in order, through to a completed PDF with a certificate", async () => {
+test("signing in order, through to a completed PDF", async () => {
   const owner = await newUser("Owner Five");
   const other = await newUser("محمد بن عبدالله");
   const env = await draft(owner, other, { signingOrder: true, title: "عقد عمل — Employment" });
@@ -255,7 +255,7 @@ test("signing in order, through to a completed PDF with a certificate", async ()
   const final = await call("GET", `/api/sign/${second.token}/download`);
   assert.equal(final.status, 200);
   const pdf = await PDFDocument.load(final.data);
-  assert.equal(pdf.getPageCount(), 2, "original page plus the certificate");
+  assert.equal(pdf.getPageCount(), 1, "no certificate page unless it is turned on");
 
   const view = await call("GET", `/api/envelopes/${env.id}`, { token: owner.token });
   assert.equal(view.data.status, "completed");
@@ -264,6 +264,25 @@ test("signing in order, through to a completed PDF with a certificate", async ()
   assert.match(actions, /Emailed the completed PDF/);
   const library = await call("GET", "/api/library", { token: other.token });
   assert.equal(library.data.length, 1);
+});
+
+test("the certificate page is added when DOCYSIGN_CERTIFICATE_PAGE is on", async () => {
+  process.env.DOCYSIGN_CERTIFICATE_PAGE = "true";
+  try {
+    const owner = await newUser("Owner Cert");
+    const other = await newUser("سارة القحطاني");
+    const env = await draft(owner, other, { title: "شهادة — Certificate" });
+    const sent = await send(owner, env.id);
+    const [first, second] = sent.data.signers;
+    assert.equal((await call("POST", `/api/sign/${first.token}`, { body: { values: { f1: PNG } } })).status, 200);
+    const two = await call("POST", `/api/sign/${second.token}`, { body: { values: { f2: other.name } } });
+    assert.equal(two.data.completed, true);
+    const final = await call("GET", `/api/sign/${second.token}/download`);
+    const pdf = await PDFDocument.load(final.data);
+    assert.equal(pdf.getPageCount(), 2, "original page plus the certificate");
+  } finally {
+    delete process.env.DOCYSIGN_CERTIFICATE_PAGE;
+  }
 });
 
 test("declining closes the envelope", async () => {

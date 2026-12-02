@@ -97,13 +97,19 @@ port() { local p; p="$(env_value PORT)"; echo "${p:-3001}"; }
 
 ensure_env() {
   [ -f "$ROOT/.env" ] && return
-  local ip=""
-  for iface in en0 en1 en2; do
-    ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
-    [ -n "$ip" ] && break
-  done
+  # The address on the interface that carries the default route.
+  local ip="" iface
+  iface="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
+  [ -n "$iface" ] && ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
+  if [ -z "$ip" ]; then
+    for iface in en0 en1 en2; do
+      ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
+      [ -n "$ip" ] && break
+    done
+  fi
   ip="${ip:-localhost}"
-  say "Creating .env with APP_URL=http://${ip}:3001 (edit it if this machine has a different public address)"
+  say "Creating .env with APP_URL=http://${ip}:3001"
+  say "If people reach this server by another address or name, change APP_URL in $ROOT/.env"
   # Only the address and port: everything else (mail, sign-in) is optional and
   # listed in .env.example. Copying that file would set its placeholder values.
   printf '%s\n' \

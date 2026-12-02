@@ -41,7 +41,7 @@ export default function Landing() {
           <ul className="lp-highlights">
             <li><FluentIcon name="server" /><span><b>Your server</b>Windows, Linux or macOS</span></li>
             <li><FluentIcon name="personKey" /><span><b>Company sign-in</b>Active Directory or Microsoft 365</span></li>
-            <li><FluentIcon name="certificate" /><span><b>Audit certificate</b>On every signed PDF</span></li>
+            <li><FluentIcon name="certificate" /><span><b>Audit trail</b>Every open and signature recorded</span></li>
           </ul>
         </div>
         <div className="lp-hero-media">
@@ -69,7 +69,7 @@ export default function Landing() {
         <article>
           <span className="lp-icon"><FluentIcon name="certificate" size={28} /></span>
           <h2>Proof built in</h2>
-          <p>Each signed PDF ends with a certificate listing every signer, the time, the IP address and a fingerprint of the original file.</p>
+          <p>Every envelope keeps a record of who opened it, who signed it, when, and from which IP address.</p>
         </article>
       </section>
 
@@ -114,16 +114,15 @@ export default function Landing() {
         <div className="lp-step">
           <div className="lp-step-text">
             <span className="lp-step-num">3</span>
-            <h3>Keep a signed PDF with its proof</h3>
-            <p>When the last person signs, everyone receives the final PDF. Its last page is a certificate of completion with the full audit trail.</p>
+            <h3>Everyone gets the signed PDF</h3>
+            <p>When the last person signs, everyone receives the final PDF by email. You can download or print it any time from DocySign.</p>
             <a className="btn btn-ghost" href={SAMPLE_PDF} download>
               <FluentIcon name="download" size={20} />
               Download the sample signed PDF
             </a>
           </div>
-          <div className="lp-step-media lp-pages">
+          <div className="lp-step-media lp-pages lp-pages-single">
             <img src="/landing/signed-page.webp" width="900" height="1165" loading="lazy" alt="Signed agreement with two handwritten signatures, names and dates" />
-            <img src="/landing/certificate.webp" width="900" height="1165" loading="lazy" alt="Certificate of completion listing the signers, times, IP addresses and audit trail" />
           </div>
         </div>
       </section>

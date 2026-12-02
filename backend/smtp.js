@@ -277,7 +277,7 @@ async function sendCompletedEmails(settings, { envelope, origin, pdfPath, owner 
       ? `${origin}/sign/${party.token}`
       : `${origin}/signup?email=${encodeURIComponent(recipient.email)}`;
     const html = wrapHtml({
-      intro: "Certificate of completion",
+      intro: "Completed",
       title: `“${escapeHtml(envelope.title)}” is fully executed`,
       greeting: `Hello ${escapeHtml(recipient.name || "")},`,
       body: `All parties have completed signing. The final PDF is attached to this email for your records. You may also open it in DocySign to preview, print, or download a copy.`,

@@ -9,6 +9,7 @@ const { stampEnvelope, createSampleContract, inspectPdf } = require("./pdf");
 const { requestEmail, completedEmail, reminderEmail, declinedEmail, voidedEmail, ccEmail } = require("./mail");
 const smtp = require("./smtp");
 const directory = require("./directory");
+const people = require("./people");
 
 function loadEnvFile() {
   const envPath = path.join(__dirname, "..", ".env");
@@ -588,6 +589,17 @@ app.patch("/api/auth/profile", auth, (req, res) => {
 
 app.get("/api/auth/signature", auth, (req, res) => {
   res.json(store.getSignature(req.user.id));
+});
+
+// Recipient picker: contacts, DocySign accounts and the company directory.
+// Directory errors are only shown to admins, who can fix them.
+app.get("/api/people", auth, async (req, res, next) => {
+  try {
+    const result = await people.searchPeople(req.user, req.query.q);
+    res.json({ people: result.people, problems: store.isAdmin(req.user) ? result.problems : [] });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get("/api/contacts", auth, (req, res) => {

@@ -33,13 +33,54 @@ const PEOPLE = {
     password: "nora-pass",
     attrs: { sAMAccountName: "nora", userPrincipalName: "nora@corp.example", mail: "nora@corp.example", displayName: "Nora Outsider", memberOf: [] },
   },
+  [`cn=Omar Old,ou=people,${BASE}`]: {
+    password: "x",
+    attrs: { sAMAccountName: "omarold", mail: "omar.old@corp.example", displayName: "Omar Old", userAccountControl: "514", memberOf: [] },
+  },
+  [`cn=Omar Printer,ou=people,${BASE}`]: {
+    password: "x",
+    attrs: { sAMAccountName: "printer", displayName: "Omar Printer", memberOf: [] },
+  },
 };
+for (const person of Object.values(PEOPLE)) {
+  person.attrs.objectClass = ["top", "person", "user"];
+  person.attrs.title = person.attrs.displayName === "Omar Staff" ? "Accountant" : undefined;
+  if (!person.attrs.title) delete person.attrs.title;
+}
+// This stand-in cannot evaluate Active Directory's bitwise rule, so it is
+// taken out of the filter and checked here instead.
+const DISABLED_RULE = /\(!\(userAccountControl:1\.2\.840\.113556\.1\.4\.803:=2\)\)/i;
+function personMatches(filter, attrs) {
+  const text = filter.toString();
+  if (!DISABLED_RULE.test(text)) return filter.matches(attrs);
+  if (Number(attrs.userAccountControl || 0) & 2) return false;
+  return ldap.parseFilter(text.replace(DISABLED_RULE, "")).matches(attrs);
+}
 
 let api;
 let base;
 let ldapServer;
 let ldapUrl;
 let ms;
+let graphAllowed = true;
+const graphRequests = [];
+const GRAPH_PEOPLE = [
+  { displayName: "Layla Cloud", mail: "Layla@Corp.Example", userPrincipalName: "layla@corp.example", jobTitle: "Lawyer", department: "Legal" },
+  { displayName: "Omar Staff", mail: "omar@corp.example", userPrincipalName: "omar@corp.example", jobTitle: null, department: "Finance" },
+  { displayName: "Guest Person", mail: null, userPrincipalName: "guest_x.com#EXT#@corp.onmicrosoft.com" },
+];
+function graphUsers(req, res) {
+  const url = new URL(req.url, "http://x");
+  graphRequests.push({ auth: req.headers.authorization, consistency: req.headers.consistencylevel, params: Object.fromEntries(url.searchParams) });
+  if (!graphAllowed) {
+    res.statusCode = 403;
+    return res.end(JSON.stringify({ error: { code: "Authorization_RequestDenied", message: "Insufficient privileges" } }));
+  }
+  const search = url.searchParams.get("$search") || "";
+  const q = (search.match(/displayName:([^"]*)"/) || [])[1] || "";
+  const value = GRAPH_PEOPLE.filter((u) => !q || u.displayName.toLowerCase().split(" ").some((w) => w.startsWith(q.toLowerCase())));
+  res.end(JSON.stringify({ value }));
+}
 let msClaims = {};
 const binds = [];
 
@@ -70,7 +111,7 @@ test.before(async () => {
     for (const [dn, person] of Object.entries(PEOPLE)) {
       if ((req.scope === "base" || req.scope === 0) && norm(req.dn.toString()) !== norm(dn)) continue;
       let matches = false;
-      try { matches = req.filter.matches(person.attrs); } catch { matches = false; }
+      try { matches = personMatches(req.filter, person.attrs); } catch { matches = false; }
       if (matches) res.send({ dn, attributes: person.attrs });
     }
     res.end();
@@ -84,6 +125,14 @@ test.before(async () => {
     req.on("end", () => {
       const form = new URLSearchParams(Buffer.concat(chunks).toString());
       res.setHeader("Content-Type", "application/json");
+      if (req.url.startsWith("/graph/users")) return graphUsers(req, res);
+      if (form.get("grant_type") === "client_credentials") {
+        if (form.get("client_secret") !== "entra-secret") {
+          res.statusCode = 401;
+          return res.end(JSON.stringify({ error: "invalid_client" }));
+        }
+        return res.end(JSON.stringify({ access_token: "app-token", expires_in: 3600 }));
+      }
       if (form.get("client_secret") !== "entra-secret" || form.get("code") !== "good-code" || !form.get("code_verifier")) {
         res.statusCode = 400;
         return res.end(JSON.stringify({ error: "invalid_grant" }));
@@ -94,6 +143,7 @@ test.before(async () => {
   });
   await new Promise((r) => ms.listen(0, "127.0.0.1", r));
   process.env.MS_LOGIN_URL = `http://127.0.0.1:${ms.address().port}`;
+  process.env.MS_GRAPH_URL = `http://127.0.0.1:${ms.address().port}/graph`;
 });
 
 test.after(async () => {
@@ -280,4 +330,59 @@ test("Sign in with Microsoft: refusals", async () => {
 
   const outside = await microsoftSignIn({ preferred_username: "x@corp.example", groups: [GROUP_USERS] }, { next: "//evil.example" });
   assert.equal(outside.back.searchParams.get("next"), null, "only paths inside the app are followed");
+});
+
+test("the recipient picker suggests people from Active Directory, Entra ID, DocySign and contacts", async () => {
+  const people = async (q, token = admin) => (await call("GET", `/api/people?q=${encodeURIComponent(q)}`, { token })).data;
+
+  // Microsoft is not set up in this file until the Entra tests, so turn it on here.
+  const saved = await call("PUT", "/api/settings/auth", {
+    token: admin,
+    body: { entra: { enabled: true, tenantId: "tenant-1", clientId: "client-1", clientSecret: "entra-secret" } },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await call("POST", "/api/contacts", { token: admin, body: { name: "Omar Contractor", email: "omar@contractor.example", company: "Acme" } })).status, 201);
+
+  const omar = await people("om");
+  assert.deepEqual(omar.problems, []);
+  const byEmail = Object.fromEntries(omar.people.map((p) => [p.email, p]));
+  assert.ok(byEmail["omar@corp.example"], "found in the directory");
+  assert.equal(byEmail["omar@corp.example"].detail, "Finance", "first source with details wins");
+  assert.equal(omar.people.filter((p) => p.email === "omar@corp.example").length, 1, "the same person only once");
+  assert.equal(byEmail["omar@contractor.example"].source, "contact");
+  assert.ok(!byEmail["omar.old@corp.example"], "disabled AD accounts are left out");
+  assert.ok(!omar.people.some((p) => p.name === "Omar Printer"), "entries without an email are left out");
+
+  const layla = await people("lay");
+  assert.deepEqual(layla.people.map((p) => [p.name, p.email, p.detail, p.source]), [["Layla Cloud", "layla@corp.example", "Lawyer · Legal", "entra"]]);
+  const last = graphRequests.at(-1);
+  assert.equal(last.auth, "Bearer app-token");
+  assert.equal(last.consistency, "eventual");
+  assert.match(last.params.$search, /"displayName:lay"/);
+
+  // An empty box lists the address book (Entra ID and contacts), without guests.
+  const book = await people("");
+  assert.ok(book.people.some((p) => p.email === "layla@corp.example"));
+  assert.ok(!book.people.some((p) => /EXT/i.test(p.email)));
+  assert.match(graphRequests.at(-1).params.$orderby, /displayName/);
+
+  // Quotes cannot break out of Microsoft's search syntax, nor stars out of LDAP's.
+  await people('a" OR "mail:*');
+  assert.doesNotMatch(graphRequests.at(-1).params.$search, /a" OR/);
+  assert.deepEqual((await people("*")).people.filter((p) => p.source === "ldap"), []);
+
+  // A missing Graph permission is explained to admins, hidden from everyone else.
+  graphAllowed = false;
+  const denied = await people("lay");
+  assert.match(denied.problems.join(" "), /User\.Read\.All/);
+  assert.equal((await call("POST", "/api/admin/users", { token: admin, body: { name: "Plain User", email: "plain@example.com", password: "secret1", role: "user" } })).status, 201);
+  const user = (await login("plain@example.com", "secret1")).data.token;
+  const forUser = await people("om", user);
+  assert.deepEqual(forUser.problems, []);
+  assert.ok(forUser.people.some((p) => p.email === "omar@corp.example"), "Active Directory still answers");
+  assert.ok(!forUser.people.some((p) => p.source === "contact"), "contacts are private to their owner");
+  graphAllowed = true;
+
+  assert.equal((await call("GET", "/api/people?q=om")).status, 401);
+  await call("PUT", "/api/settings/auth", { token: admin, body: { entra: { enabled: false } } });
 });

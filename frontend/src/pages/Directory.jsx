@@ -186,6 +186,9 @@ export default function Directory() {
           onChange={(e) => setLdap("bindPassword", e.target.value)}
           placeholder={status.hasBind ? "••••••••" : ""}
         />
+        <p className="hint" style={{ marginTop: 6 }}>
+          With a service account, the recipient boxes also suggest people from the directory as you type.
+        </p>
 
         <label className="label" htmlFor="ldap-allowed" style={{ marginTop: 12 }}>Only allow members of this group (optional)</label>
         <input
@@ -291,6 +294,10 @@ export default function Directory() {
           Groups are given by object ID. To use them, add the groups claim to the ID token under the app
           registration's token configuration. You can also limit who may sign in from Entra itself, with
           "Assignment required" on the enterprise application.
+        </p>
+        <p className="hint" style={{ marginTop: 6 }}>
+          To suggest people from Microsoft 365 in the recipient boxes, like Outlook does, add the Microsoft Graph
+          application permission <b>User.Read.All</b> to the app registration and grant admin consent.
         </p>
       </div>
 

@@ -166,4 +166,54 @@ async function send(settings, mail) {
   return { sent: true, skipped: false };
 }
 
-module.exports = { send, isConfigured };
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Finds people in Microsoft Entra ID for the recipient picker, with the app
+ * registration's own permission (User.Read.All, application). With an empty
+ * query it lists people alphabetically, like an address book.
+ */
+async function searchPeople(settings, query, limit = 10) {
+  let token;
+  try {
+    token = await getToken(settings);
+  } catch (err) {
+    throw err;
+  }
+  const q = String(query || "").replace(/["\\]/g, "").trim();
+  const params = new URLSearchParams({
+    $select: "displayName,mail,userPrincipalName,jobTitle,department",
+    $top: String(Math.min(Math.max(limit, 1), 25)),
+    $filter: "accountEnabled eq true",
+    $count: "true",
+  });
+  if (q) params.set("$search", `"displayName:${q}" OR "mail:${q}" OR "userPrincipalName:${q}"`);
+  else params.set("$orderby", "displayName");
+  let res;
+  try {
+    res = await request(`${graphUrl()}/users?${params}`, {
+      headers: { Authorization: `Bearer ${token}`, ConsistencyLevel: "eventual" },
+    });
+  } catch (err) {
+    if (err.status === 403) {
+      err.message =
+        "Microsoft refused to list users. In the app registration, add the User.Read.All application permission (Microsoft Graph) and grant admin consent.";
+    }
+    throw err;
+  }
+  const data = await res.json();
+  return (data.value || [])
+    .map((u) => {
+      const upn = String(u.userPrincipalName || "");
+      const email = String(u.mail || (/#EXT#/i.test(upn) ? "" : upn)).trim().toLowerCase();
+      if (!EMAIL_RE.test(email)) return null;
+      return {
+        name: u.displayName || email,
+        email,
+        detail: [u.jobTitle, u.department].filter(Boolean).join(" · "),
+      };
+    })
+    .filter(Boolean);
+}
+
+module.exports = { send, isConfigured, searchPeople };

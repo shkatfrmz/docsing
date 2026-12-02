@@ -163,6 +163,7 @@ export default function Envelope() {
           )}
           <MenuButton
             items={[
+              canRemind && myTurn ? { label: env.signingOrder ? "Remind current signer" : "Send reminder", disabled: busy, onClick: () => remind() } : null,
               env.status !== "draft" ? { label: "Preview and print", onClick: () => nav(`/preview/${id}`) } : null,
               isOwner ? { label: "Duplicate", disabled: busy, onClick: async () => {
                 const copy = await act(() => api.duplicate(id));

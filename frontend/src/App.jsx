@@ -100,8 +100,8 @@ function Topbar() {
       </Link>
       {home && !user && (
         <nav className="nav-center" aria-label="Product">
-          <a className="nav-link" href="#product">Product</a>
-          <a className="nav-link" href="#get-started">Get started</a>
+          <a className="nav-link" href="#product">Why DocySign</a>
+          <a className="nav-link" href="#how-it-works">How it works</a>
         </nav>
       )}
       <div className="nav-actions">
@@ -109,8 +109,7 @@ function Topbar() {
           <AccountMenu />
         ) : (
           <>
-            <Link to="/login" className="nav-link">Sign in</Link>
-            <Link to="/signup" className="btn btn-on-bar">Get started</Link>
+            {pathname !== "/login" && <Link to="/login" className="btn btn-on-bar">Sign in</Link>}
           </>
         )}
       </div>

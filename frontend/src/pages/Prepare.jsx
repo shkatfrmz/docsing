@@ -294,7 +294,7 @@ export default function Prepare() {
       <header className="prep-bar">
         <Link to="/app" className="prep-back">
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3L5 8l5 5" /></svg>
-          Workspace
+          Home
         </Link>
         <div className="prep-title">{title || "Untitled"}</div>
         <nav aria-label="Steps" className="prep-steps">

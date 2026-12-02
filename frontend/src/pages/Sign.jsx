@@ -239,7 +239,7 @@ export default function Sign() {
     <div className={`sign-shell ${canAct ? "has-dock" : ""}`}>
       <header className="sign-bar">
         <Link to="/" className="brand" aria-label="DocySign home">
-          <Logo size={30} withWordmark={false} />
+          <Logo withWordmark={false} />
         </Link>
         <div className="sign-bar-title">
           <div className="sign-bar-name">{info.title}</div>

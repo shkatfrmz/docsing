@@ -1,8 +1,10 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "./auth.jsx";
 import { safeNext } from "./api.js";
 import Logo from "./components/Logo.jsx";
+import Icon from "./components/Icon.jsx";
+import { initialsOf } from "./lib/status.jsx";
 import Landing from "./pages/Landing.jsx";
 import Login from "./pages/Login.jsx";
 import Signup from "./pages/Signup.jsx";
@@ -19,52 +21,131 @@ const Sign = lazy(() => import("./pages/Sign.jsx"));
 const Preview = lazy(() => import("./pages/Preview.jsx"));
 const Admin = lazy(() => import("./pages/Admin.jsx"));
 
-function Topbar() {
+// Pages that show the left menu. Preparing and signing are full-width tasks.
+const SHELL_PATHS = ["/app", "/mail", "/contacts", "/account", "/admin", "/envelope/", "/preview/"];
+
+function useShell() {
   const { pathname } = useLocation();
+  const { user } = useAuth();
+  return !!user && SHELL_PATHS.some((p) => pathname === p || (p.endsWith("/") && pathname.startsWith(p)));
+}
+
+function AccountMenu() {
   const nav = useNavigate();
   const { user, logout } = useAuth();
-  if (pathname.startsWith("/sign")) return null;
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => {
+      if (e.type === "keydown" && e.key !== "Escape") return;
+      if (e.type === "mousedown" && ref.current && ref.current.contains(e.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+
+  return (
+    <div className="account-menu" ref={ref}>
+      <button
+        type="button"
+        className="avatar-button"
+        aria-label={`Account: ${user.name}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {initialsOf(user.name, user.email)}
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head">
+            <strong>{user.name}</strong>
+            <span>{user.email}</span>
+          </div>
+          <Link role="menuitem" className="menu-item" to="/account" onClick={() => setOpen(false)}>Account and signature</Link>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={async () => {
+              setOpen(false);
+              await logout();
+              nav("/");
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Topbar() {
+  const { pathname } = useLocation();
+  const { user } = useAuth();
+  if (pathname.startsWith("/sign/")) return null;
   const home = pathname === "/";
   return (
     <header className="topbar">
       <Link to={user ? "/app" : "/"} className="brand">
-        <Logo size={28} />
+        <Logo />
       </Link>
       {home && !user && (
-        <nav className="nav-center">
+        <nav className="nav-center" aria-label="Product">
           <a className="nav-link" href="#product">Product</a>
-          <a className="nav-link" href="#product">Solutions</a>
-          <a className="nav-link" href="#customers">Customers</a>
-          <a className="nav-link" href="#pricing">Pricing</a>
+          <a className="nav-link" href="#get-started">Get started</a>
         </nav>
       )}
-      <nav className="nav-actions">
+      <div className="nav-actions">
         {user ? (
-          <>
-            <Link to="/app" className="nav-link">Workspace</Link>
-            <Link to="/mail" className="nav-link">Mail</Link>
-            <Link to="/contacts" className="nav-link">Contacts</Link>
-            {user.role === "admin" && <Link to="/admin" className="nav-link">Admin</Link>}
-            <Link to="/account" className="nav-link">{user.name}</Link>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={async () => {
-                await logout();
-                nav("/");
-              }}
-            >
-              Log out
-            </button>
-          </>
+          <AccountMenu />
         ) : (
           <>
             <Link to="/login" className="nav-link">Sign in</Link>
-            <Link to="/signup" className="btn btn-primary">Try free</Link>
+            <Link to="/signup" className="btn btn-on-bar">Get started</Link>
           </>
         )}
-      </nav>
+      </div>
     </header>
+  );
+}
+
+function SideNav() {
+  const { pathname, search } = useLocation();
+  const { user } = useAuth();
+  const templates = pathname === "/app" && search.includes("view=templates");
+  const items = [
+    { to: "/app", label: "Home", icon: "home", active: (pathname === "/app" && !templates) || pathname.startsWith("/envelope/") || pathname.startsWith("/preview/") },
+    { to: "/app?view=templates", label: "Templates", icon: "template", active: templates },
+    { to: "/contacts", label: "Contacts", icon: "contacts", active: pathname === "/contacts" },
+    { to: "/mail", label: "Mail", icon: "mail", active: pathname === "/mail" },
+  ];
+  return (
+    <nav className="side-nav" aria-label="Main">
+      {items.map((it) => (
+        <Link key={it.label} to={it.to} className={`side-link ${it.active ? "active" : ""}`} aria-current={it.active ? "page" : undefined}>
+          <Icon name={it.icon} />
+          {it.label}
+        </Link>
+      ))}
+      {user.role === "admin" && (
+        <>
+          <div className="side-sep" />
+          <Link to="/admin" className={`side-link ${pathname === "/admin" ? "active" : ""}`} aria-current={pathname === "/admin" ? "page" : undefined}>
+            <Icon name="settings" />
+            Admin
+          </Link>
+        </>
+      )}
+    </nav>
   );
 }
 
@@ -95,9 +176,13 @@ function GuestOnly({ children }) {
 }
 
 export default function App() {
+  const shell = useShell();
   return (
     <>
       <Topbar />
+      <div className={shell ? "app-shell" : undefined}>
+      {shell && <SideNav />}
+      <div className={shell ? "app-main" : undefined}>
       <Suspense fallback={<div className="page">Loading…</div>}>
       <Routes>
         <Route path="/" element={<Landing />} />
@@ -117,6 +202,8 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </Suspense>
+      </div>
+      </div>
     </>
   );
 }

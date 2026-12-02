@@ -2,21 +2,29 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../auth.jsx";
 import Logo from "../components/Logo.jsx";
 
-function ClayMountains({ peach = "#ffb084", ochre = "#e8b94a", lavender = "#b8a4ed" }) {
+// A signed page with its completion badge, in the app's own colours.
+function DocumentArt() {
   return (
-    <svg className="clay-scene" viewBox="0 0 480 280" fill="none" aria-hidden="true">
-      <ellipse cx="240" cy="250" rx="200" ry="18" fill="#ebe6d6" />
-      <path d="M40 250 L140 90 L240 250 Z" fill={peach} />
-      <path d="M160 250 L280 50 L400 250 Z" fill={ochre} />
-      <path d="M280 250 L380 110 L470 250 Z" fill={lavender} />
-      <circle cx="90" cy="70" r="28" fill="#ff6b5a" />
-      <circle cx="78" cy="62" r="8" fill="#ffb084" />
-      <ellipse cx="120" cy="210" rx="22" ry="28" fill="#1a3a3a" />
-      <circle cx="120" cy="178" r="18" fill="#ffb084" />
-      <circle cx="114" cy="174" r="3" fill="#0a0a0a" />
-      <circle cx="126" cy="174" r="3" fill="#0a0a0a" />
-      <ellipse cx="360" cy="214" rx="20" ry="26" fill="#ff4d8b" />
-      <circle cx="360" cy="184" r="16" fill="#b8a4ed" />
+    <svg className="clay-scene" viewBox="0 0 480 300" fill="none" aria-hidden="true">
+      <rect x="120" y="26" width="220" height="260" rx="4" fill="#ffffff" stroke="#e0e0e0" />
+      <rect x="146" y="56" width="120" height="10" rx="2" fill="#242424" />
+      <rect x="146" y="84" width="168" height="6" rx="2" fill="#e0e0e0" />
+      <rect x="146" y="100" width="160" height="6" rx="2" fill="#e0e0e0" />
+      <rect x="146" y="116" width="168" height="6" rx="2" fill="#e0e0e0" />
+      <rect x="146" y="132" width="120" height="6" rx="2" fill="#e0e0e0" />
+      <rect x="146" y="156" width="168" height="6" rx="2" fill="#e0e0e0" />
+      <rect x="146" y="172" width="140" height="6" rx="2" fill="#e0e0e0" />
+      <path d="M150 236c10-22 18-22 22-8s10 8 16-6 12 18 22 4 16-10 26 2" stroke="#0c3b5e" strokeWidth="3" strokeLinecap="round" />
+      <line x1="146" y1="250" x2="250" y2="250" stroke="#424242" strokeWidth="1.5" />
+      <rect x="268" y="226" width="50" height="22" rx="2" fill="#ebf3fc" stroke="#0f6cbd" strokeWidth="1.5" strokeDasharray="4 3" />
+      <rect x="40" y="74" width="120" height="44" rx="4" fill="#ffffff" stroke="#e0e0e0" />
+      <circle cx="62" cy="96" r="10" fill="#dff6dd" />
+      <path d="m57 96 4 4 7-8" stroke="#107c10" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="80" y="88" width="64" height="6" rx="2" fill="#242424" />
+      <rect x="80" y="100" width="44" height="5" rx="2" fill="#bdbdbd" />
+      <rect x="300" y="178" width="140" height="44" rx="4" fill="#0f6cbd" />
+      <rect x="318" y="194" width="104" height="8" rx="2" fill="#ffffff" />
+      <rect x="318" y="208" width="64" height="5" rx="2" fill="#c7e0f4" />
     </svg>
   );
 }
@@ -35,7 +43,7 @@ export default function Landing() {
           </p>
           <div className="hero-cta">
             <Link to={user ? "/app" : "/signup"} className="btn btn-primary">
-              {user ? "Open workspace" : "Try free"}
+              {user ? "Open DocySign" : "Get started"}
             </Link>
             {!user && <Link to="/login" className="btn btn-ghost">Sign in</Link>}
           </div>
@@ -46,7 +54,7 @@ export default function Landing() {
           </div>
         </div>
         <div className="hero-illustration-card">
-          <ClayMountains />
+          <DocumentArt />
         </div>
       </section>
 
@@ -68,40 +76,16 @@ export default function Landing() {
         </div>
       </section>
 
-      <section className="testimonial-row" id="customers">
-        <div className="testimonial-card">
-          <p>“We used to chase wet-ink signatures across three time zones. DocySign turned that into one inbox.”</p>
-          <div className="who">
-            <div className="avatar">AR</div>
-            <div>
-              <strong style={{ color: "var(--ink)" }}>Alex Rivera</strong>
-              <div className="meta">Ops lead</div>
-            </div>
-          </div>
-        </div>
-        <div className="testimonial-card">
-          <p>“Managers sign from their phone. Legal still gets a certified PDF. That is the whole product.”</p>
-          <div className="who">
-            <div className="avatar" style={{ background: "var(--peach)" }}>JH</div>
-            <div>
-              <strong style={{ color: "var(--ink)" }}>Jordan Hale</strong>
-              <div className="meta">People partner</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="cta-band" id="pricing">
+      <section className="cta-band" id="get-started">
         <div>
           <h2 className="serif">Send the next agreement today.</h2>
           <p>Create an account, upload a PDF, and invite your first signer in a few minutes.</p>
           <div style={{ marginTop: 24 }}>
-            <Link to={user ? "/app" : "/signup"} className="btn btn-primary">
-              {user ? "Go to workspace" : "Try free"}
+            <Link to={user ? "/app" : "/signup"} className="btn btn-on-bar">
+              {user ? "Go to Home" : "Get started"}
             </Link>
           </div>
         </div>
-        <ClayMountains peach="#a4d4c5" ochre="#ffb084" lavender="#ff4d8b" />
       </section>
 
       <footer className="footer">
@@ -129,16 +113,7 @@ export default function Landing() {
             <Link to="/signup">Create account</Link>
             <Link to="/login">Sign in</Link>
           </div>
-          <div>
-            <h4>Company</h4>
-            <a href="#customers">Customers</a>
-            <a href="#pricing">Pricing</a>
-          </div>
         </div>
-        <svg className="footer-horizon" viewBox="0 0 1440 90" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M0 90 L0 70 L180 20 L360 70 L540 10 L720 70 L900 30 L1080 70 L1260 18 L1440 70 L1440 90 Z" fill="#ffb084" />
-          <path d="M0 90 L0 80 L240 40 L480 80 L720 28 L960 80 L1200 48 L1440 80 L1440 90 Z" fill="#e8b94a" />
-        </svg>
       </footer>
     </>
   );

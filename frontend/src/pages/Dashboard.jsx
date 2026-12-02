@@ -1,82 +1,47 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import DownloadButton from "../components/DownloadButton.jsx";
+import Icon from "../components/Icon.jsx";
+import { StatusPill, envelopeStatus, shortDate } from "../lib/status.jsx";
 
-function badgeClass(status) {
-  if (status === "completed") return "badge badge-completed";
-  if (status === "declined" || status === "voided") return "badge badge-declined";
-  if (status === "expired") return "badge badge-expired";
-  if (status === "sent") return "badge badge-sent";
-  return "badge badge-draft";
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+const TABS = [
+  { id: "sent", label: "Sent by me" },
+  { id: "inbox", label: "Sent to me" },
+  { id: "completed", label: "Completed" },
+];
+
+function myPending(env, email) {
+  if (env.status !== "sent") return null;
+  return env.signers.find((s) => s.email.toLowerCase() === email && s.token && s.status === "pending") || null;
 }
 
-function EnvelopeCard({ env, userEmail, onDuplicate }) {
-  // Only an envelope that is out for signature can be signed.
-  const mine = env.status === "sent"
-    ? env.signers.find((s) => s.email.toLowerCase() === userEmail && s.token && s.status === "pending")
-    : null;
-  const signedByMe = env.signers.find((s) => s.email.toLowerCase() === userEmail && s.status === "signed");
-  return (
-    <div className="card">
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <span className={badgeClass(env.status)}>{env.status}</span>
-        <span className="meta">{new Date(env.updatedAt).toLocaleDateString()}</span>
-      </div>
-      <h3>{env.title}</h3>
-      <p className="meta">{env.fileName}</p>
-      <p className="meta" style={{ marginTop: 8 }}>
-        {env.signers.length ? env.signers.map((s) => s.name || s.email).join(", ") : "No recipients yet"}
-      </p>
-      {env.signingOrder && env.status === "sent" && (
-        <p className="meta" style={{ marginTop: 6 }}>Sequential routing</p>
-      )}
-      {env.expiresAt && env.status === "sent" && (
-        <p className="meta" style={{ marginTop: 6 }}>Expires {new Date(env.expiresAt).toLocaleDateString()}</p>
-      )}
-      {signedByMe && signedByMe.signedAt && (
-        <p className="meta" style={{ marginTop: 6 }}>You signed {new Date(signedByMe.signedAt).toLocaleString()}</p>
-      )}
-      <div className="row" style={{ marginTop: 12 }}>
-        <Link
-          className="btn btn-ghost btn-sm"
-          to={env.status === "draft" ? `/prepare/${env.id}` : `/envelope/${env.id}`}
-        >
-          {env.status === "draft" ? "Continue editing" : "Open"}
-        </Link>
-        {mine && (
-          <Link className="btn btn-gold btn-sm" to={`/sign/${mine.token}`}>
-            Sign now
-          </Link>
-        )}
-        {env.status === "completed" && (
-          <>
-            <Link className="btn btn-ghost btn-sm" to={`/preview/${env.id}`}>Preview</Link>
-            <DownloadButton id={env.id} className="btn btn-primary btn-sm">Download</DownloadButton>
-          </>
-        )}
-        {onDuplicate && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onDuplicate(env.id)}>
-            Duplicate
-          </button>
-        )}
-      </div>
-    </div>
-  );
+function recipientsText(env) {
+  if (!env.signers.length) return "No recipients yet";
+  const names = env.signers.map((s) => s.name || s.email);
+  return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ");
+}
+
+function progressText(env) {
+  if (env.status === "draft" || !env.signers.length) return "—";
+  const done = env.signers.filter((s) => s.status === "signed").length;
+  return `${done} of ${env.signers.length} signed`;
 }
 
 export default function Dashboard() {
   const nav = useNavigate();
   const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const view = params.get("view") === "templates" ? "templates" : "envelopes";
   const fileRef = useRef(null);
   const [tab, setTab] = useState("sent");
-  const [list, setList] = useState([]);
+  const [list, setList] = useState(null);
   const [inbox, setInbox] = useState([]);
   const [library, setLibrary] = useState([]);
   const [templates, setTemplates] = useState([]);
-  const [stats, setStats] = useState({ signedCount: 0, pendingCount: 0, completedCount: 0, sentCount: 0 });
-  const [unread, setUnread] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
@@ -84,65 +49,43 @@ export default function Dashboard() {
 
   async function refresh() {
     try {
-      const [mine, incoming, done, st, mail, tpls] = await Promise.all([
+      const [mine, incoming, done, tpls] = await Promise.all([
         api.list(),
         api.inbox(),
         api.library(),
-        api.stats(),
-        api.mail(),
         api.templates(),
       ]);
       setList(mine);
       setInbox(incoming);
       setLibrary(done);
-      setStats(st);
-      setUnread(mail.filter((m) => !m.read).length);
       setTemplates(tpls);
     } catch (e) {
       setError(e.message);
+      setList((prev) => prev || []);
     }
   }
 
   useEffect(() => { refresh(); }, []);
 
-  async function handleFile(file) {
+  async function run(action) {
+    setBusy(true);
+    setError("");
+    try {
+      const env = await action();
+      nav(`/prepare/${env.id}`);
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  function handleFile(file) {
     if (!file) return;
-    setBusy(true);
-    setError("");
-    try {
-      const env = await api.create(file, file.name.replace(/\.pdf$/i, ""));
-      nav(`/prepare/${env.id}`);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
+    if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") {
+      setError("Only PDF files can be sent for signature.");
+      return;
     }
-  }
-
-  async function useSample() {
-    setBusy(true);
-    setError("");
-    try {
-      const env = await api.sample();
-      nav(`/prepare/${env.id}`);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function useTemplate(id) {
-    setBusy(true);
-    setError("");
-    try {
-      const env = await api.useTemplate(id);
-      nav(`/prepare/${env.id}`);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
+    run(() => api.create(file, file.name.replace(/\.pdf$/i, "")));
   }
 
   async function removeTemplate(id) {
@@ -156,163 +99,230 @@ export default function Dashboard() {
     }
   }
 
-  async function duplicate(id) {
-    setBusy(true);
-    setError("");
-    try {
-      const env = await api.duplicate(id);
-      nav(`/prepare/${env.id}`);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const email = user.email.toLowerCase();
+  const all = list || [];
+  const toSign = inbox.filter((env) => myPending(env, email));
+  const waiting = all.filter((env) => env.status === "sent");
+  const expiring = waiting.filter((env) => env.expiresAt && new Date(env.expiresAt).getTime() - Date.now() < WEEK_MS);
 
   const q = query.trim().toLowerCase();
-  function match(env) {
-    if (!q) return true;
-    return env.title.toLowerCase().includes(q)
-      || (env.fileName || "").toLowerCase().includes(q)
-      || env.signers.some((s) => (s.name || "").toLowerCase().includes(q) || (s.email || "").toLowerCase().includes(q));
+  const match = (env) =>
+    !q ||
+    env.title.toLowerCase().includes(q) ||
+    (env.fileName || "").toLowerCase().includes(q) ||
+    env.signers.some((s) => (s.name || "").toLowerCase().includes(q) || (s.email || "").toLowerCase().includes(q));
+  const source = tab === "inbox" ? inbox : tab === "completed" ? library : all;
+  const rows = source.filter(match).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  const nothingYet = list !== null && !all.length && !inbox.length && !library.length;
+
+  const picker = (
+    <input ref={fileRef} type="file" accept="application/pdf" hidden onChange={(e) => handleFile(e.target.files[0])} />
+  );
+
+  if (view === "templates") {
+    return (
+      <div className="page">
+        <div className="page-title">
+          <h1>Templates</h1>
+        </div>
+        <p className="meta" style={{ marginTop: -8 }}>
+          A template keeps a document, its recipients and where their fields go. Create one from any envelope with More, then Save as template.
+        </p>
+        {error && <div className="error" role="alert">{error}</div>}
+        <section className="panel">
+          {!templates.length ? (
+            <div className="panel-empty">
+              <strong>No templates yet</strong>
+              <span>Open an envelope you send often and choose More, then Save as template.</span>
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr><th scope="col">Name</th><th scope="col">File</th><th scope="col">Recipients</th><th scope="col">Fields</th><th scope="col"><span className="sr-only">Actions</span></th></tr>
+                </thead>
+                <tbody>
+                  {templates.map((t) => (
+                    <tr key={t.id}>
+                      <td className="cell-strong">{t.title}</td>
+                      <td>{t.fileName}</td>
+                      <td>{t.signerCount}</td>
+                      <td>{t.fieldCount}</td>
+                      <td className="cell-actions">
+                        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => run(() => api.useTemplate(t.id))}>Use</button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeTemplate(t.id)}>Delete</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    );
   }
-  const items = (tab === "inbox" ? inbox : tab === "completed" ? library : tab === "templates" ? [] : list).filter(match);
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <div className="kicker">Workspace</div>
-          <h1 className="serif">Hi, {user.name.split(" ")[0]}</h1>
-          <p>You have signed {stats.signedCount} document{stats.signedCount === 1 ? "" : "s"}. Final copies land here for everyone on the envelope.</p>
-        </div>
-        <Link to="/mail" className="btn btn-ghost">
-          Mail{unread ? ` (${unread})` : ""}
-        </Link>
-      </div>
-
-      <div className="stats" style={{ marginTop: 0, marginBottom: 32 }}>
-        <div className="stat"><b>{stats.signedCount}</b><span>PDFs you signed</span></div>
-        <div className="stat"><b>{stats.pendingCount}</b><span>Waiting on you</span></div>
-        <div className="stat"><b>{stats.completedCount}</b><span>Completed in workspace</span></div>
-        <div className="stat"><b>{unread}</b><span>Unread emails</span></div>
-      </div>
-
-      <div
-        className={`dropzone ${over ? "over" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-        onDragLeave={() => setOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setOver(false);
-          handleFile(e.dataTransfer.files[0]);
-        }}
-      >
-        <h2 className="serif" style={{ margin: "0 0 8px" }}>
-          {busy ? "Working…" : "Start a new envelope"}
-        </h2>
-        <p className="hint">PDF only. Max 20 MB. Recipients get an email with a signing link.</p>
-        <div className="row" style={{ justifyContent: "center", marginTop: 16 }}>
+    <div
+      className={`page ${over ? "drop-over" : ""}`}
+      onDragOver={(e) => {
+        if (![...e.dataTransfer.types].includes("Files")) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        handleFile(e.dataTransfer.files[0]);
+      }}
+    >
+      {picker}
+      <div className="page-title">
+        <h1>Home</h1>
+        <div className="page-actions">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run(() => api.sample())}>Sample NDA</button>
+          <button type="button" className="btn btn-ghost" onClick={() => setParams({ view: "templates" })}>Use a template</button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => fileRef.current.click()}>
-            Upload PDF
-          </button>
-          <button type="button" className="btn btn-gold" disabled={busy} onClick={useSample}>
-            Use sample NDA
+            <Icon name="plus" size={16} />
+            {busy ? "Working…" : "New envelope"}
           </button>
         </div>
-        <input
-          ref={fileRef}
-          type="file"
-          accept="application/pdf"
-          hidden
-          onChange={(e) => handleFile(e.target.files[0])}
-        />
       </div>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
+      {over && <div className="drop-hint" aria-hidden="true">Drop the PDF to start a new envelope</div>}
 
-      <div className="tabs">
-        <button type="button" className={`tab ${tab === "sent" ? "active" : ""}`} onClick={() => setTab("sent")}>
-          Sent by me ({list.length})
-        </button>
-        <button type="button" className={`tab ${tab === "inbox" ? "active" : ""}`} onClick={() => setTab("inbox")}>
-          To sign ({inbox.length})
-        </button>
-        <button type="button" className={`tab ${tab === "completed" ? "active" : ""}`} onClick={() => setTab("completed")}>
-          Completed ({library.length})
-        </button>
-        <button type="button" className={`tab ${tab === "templates" ? "active" : ""}`} onClick={() => setTab("templates")}>
-          Templates ({templates.length})
-        </button>
-        {tab !== "templates" && (
-          <input
-            className="input search-inline"
-            placeholder="Search envelopes"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        )}
-      </div>
-
-      {tab === "templates" ? (
-        !templates.length ? (
-          <div className="empty">
-            <h3 className="serif">No templates yet</h3>
-            <p className="meta">Open any envelope and choose Save as template to reuse recipients and field placement.</p>
+      {nothingYet ? (
+        <section className="panel panel-start">
+          <Icon name="upload" size={32} />
+          <h2>Send your first document for signature</h2>
+          <p className="meta">Upload a PDF, add who needs to sign, and place their fields. PDF only, up to 20 MB.</p>
+          <div className="page-actions" style={{ justifyContent: "center" }}>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => fileRef.current.click()}>Upload a PDF</button>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run(() => api.sample())}>Try the sample NDA</button>
           </div>
-        ) : (
-          <div className="grid-cards">
-            {templates.map((t) => (
-              <div className="card" key={t.id}>
-                <span className="badge badge-draft">template</span>
-                <h3>{t.title}</h3>
-                <p className="meta">{t.fileName}</p>
-                <p className="meta" style={{ marginTop: 8 }}>
-                  {t.signerCount} recipient{t.signerCount === 1 ? "" : "s"} · {t.fieldCount} field{t.fieldCount === 1 ? "" : "s"}
-                </p>
-                <div className="row" style={{ marginTop: 12 }}>
-                  <button type="button" className="btn btn-gold btn-sm" disabled={busy} onClick={() => useTemplate(t.id)}>
-                    Use template
-                  </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeTemplate(t.id)}>
-                    Delete
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )
-      ) : !items.length ? (
-        <div className="empty">
-          <h3 className="serif">
-            {q
-              ? "No matching envelopes"
-              : tab === "inbox"
-                ? "Nothing waiting on you"
-                : tab === "completed"
-                  ? "No completed documents yet"
-                  : "No envelopes yet"}
-          </h3>
-          <p className="meta">
-            {q
-              ? "Try a different name, email, or title."
-              : tab === "inbox"
-                ? "When someone emails you a document to sign, it appears here and in Mail."
-                : tab === "completed"
-                  ? "When every party signs, the final PDF is added to every participant’s workspace."
-                  : "Upload a PDF or use the sample NDA to create your first envelope."}
-          </p>
-        </div>
+          <p className="hint">You can also drag a PDF onto this page.</p>
+        </section>
       ) : (
-        <div className="grid-cards">
-          {items.map((env) => (
-            <EnvelopeCard
-              key={env.id}
-              env={env}
-              userEmail={user.email}
-              onDuplicate={env.ownerId === user.id ? duplicate : null}
-            />
-          ))}
-        </div>
+        <>
+          <div className="tiles">
+            <div className="tile"><span>Needs your signature</span><b className={toSign.length ? "tile-attention" : ""}>{toSign.length}</b></div>
+            <div className="tile"><span>Waiting for others</span><b>{waiting.length}</b></div>
+            <div className="tile"><span>Expiring within 7 days</span><b>{expiring.length}</b></div>
+            <div className="tile"><span>Completed</span><b>{library.length}</b></div>
+          </div>
+
+          {toSign.length > 0 && (
+            <section className="panel">
+              <h2 className="panel-title">Needs your signature</h2>
+              {toSign.map((env) => {
+                const me = myPending(env, email);
+                return (
+                  <div key={env.id} className="action-row">
+                    <div className="action-row-text">
+                      <strong>{env.title}</strong>
+                      <span>Updated {shortDate(env.updatedAt)}{env.expiresAt ? ` · expires ${shortDate(env.expiresAt)}` : ""}</span>
+                    </div>
+                    <Link className="btn btn-primary btn-sm" to={`/sign/${me.token}`}>Sign</Link>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+
+          <section className="panel">
+            <div className="panel-toolbar">
+              <div className="tab-strip" role="tablist" aria-label="Envelopes">
+                {TABS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === t.id}
+                    className={`tab-button ${tab === t.id ? "active" : ""}`}
+                    onClick={() => setTab(t.id)}
+                  >
+                    {t.label}
+                    <span className="tab-count">{(t.id === "inbox" ? inbox : t.id === "completed" ? library : all).length}</span>
+                  </button>
+                ))}
+              </div>
+              <label className="sr-only" htmlFor="env-search">Search envelopes</label>
+              <input
+                id="env-search"
+                className="input input-search"
+                type="search"
+                placeholder="Search by title, file, name or email"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            {list === null ? (
+              <div className="panel-empty"><span>Loading…</span></div>
+            ) : !rows.length ? (
+              <div className="panel-empty">
+                <strong>
+                  {q ? "No matching envelopes" : tab === "inbox" ? "Nothing sent to you yet" : tab === "completed" ? "No completed documents yet" : "You haven't sent anything yet"}
+                </strong>
+                <span>
+                  {q
+                    ? "Try a different title, name or email."
+                    : tab === "inbox"
+                      ? "Documents other people send you for signature appear here."
+                      : tab === "completed"
+                        ? "When everyone has signed, the final PDF appears here for every participant."
+                        : "Choose New envelope to upload a PDF."}
+                </span>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Document</th>
+                      <th scope="col">Recipients</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Progress</th>
+                      <th scope="col">Updated</th>
+                      <th scope="col"><span className="sr-only">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((env) => {
+                      const me = myPending(env, email);
+                      const status = me ? { label: "Needs your signature", tone: "brand" } : envelopeStatus(env.status);
+                      const href = env.status === "draft" ? `/prepare/${env.id}` : `/envelope/${env.id}`;
+                      return (
+                        <tr key={env.id}>
+                          <td>
+                            <Link className="cell-link" to={href}>{env.title}</Link>
+                            <div className="cell-sub">{env.fileName}</div>
+                          </td>
+                          <td>{recipientsText(env)}</td>
+                          <td><StatusPill {...status} /></td>
+                          <td>{progressText(env)}</td>
+                          <td className="cell-muted">{shortDate(env.updatedAt)}</td>
+                          <td className="cell-actions">
+                            {me ? (
+                              <Link className="btn btn-primary btn-sm" to={`/sign/${me.token}`}>Sign</Link>
+                            ) : env.status === "completed" ? (
+                              <DownloadButton id={env.id} className="btn btn-ghost btn-sm">Download</DownloadButton>
+                            ) : (
+                              <Link className="btn btn-ghost btn-sm" to={href}>{env.status === "draft" ? "Edit" : "Open"}</Link>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </div>
   );

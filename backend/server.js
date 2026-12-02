@@ -235,7 +235,7 @@ function activeSmtp() {
 function smtpAuditLine(results, fallback) {
   if (!results || !results.length) return fallback;
   if (results.every((r) => r.skipped)) {
-    return `${fallback} Email is not set up, so nothing was sent to real inboxes. An admin can add a mail service in Admin.`;
+    return `${fallback}. Email is not set up, so nothing was sent to real inboxes. An admin can add a mail service in Admin.`;
   }
   const sent = results.filter((r) => r.sent).map((r) => r.email);
   const failed = results.filter((r) => !r.sent && !r.skipped);
@@ -854,10 +854,14 @@ app.get("/api/envelopes/:id", auth, (req, res) => {
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   env = expireIfNeeded(env);
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
-  res.json(publicEnvelope(env, {
-    includeTokens: env.ownerId === req.user.id,
-    viewerEmail: req.user.email,
-  }));
+  const owner = store.getUser(env.ownerId);
+  res.json({
+    ...publicEnvelope(env, {
+      includeTokens: env.ownerId === req.user.id,
+      viewerEmail: req.user.email,
+    }),
+    ownerName: owner ? owner.name : "",
+  });
 });
 
 function sendPdf(res, filePath) {

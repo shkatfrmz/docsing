@@ -285,6 +285,59 @@ async function ldapAuthenticate(username, password, override) {
   }
 }
 
+/**
+ * Finds people in Active Directory by name, email or username, for the
+ * recipient picker. Needs the service account. Disabled accounts and entries
+ * without an email address are left out.
+ */
+async function ldapSearchPeople(query, limit = 10, override) {
+  const cfg = override || getSettings().ldap;
+  const q = text(query);
+  if (!q || !cfg.bindDn) return [];
+  const v = escapeFilter(q);
+  const filter =
+    "(&(mail=*)(|(objectClass=user)(objectClass=inetOrgPerson))" +
+    "(!(userAccountControl:1.2.840.113556.1.4.803:=2))" +
+    `(|(displayName=${v}*)(givenName=${v}*)(sn=${v}*)(cn=${v}*)(mail=${v}*)(sAMAccountName=${v}*)(displayName=* ${v}*)))`;
+  const client = await connect(cfg);
+  try {
+    try {
+      await client.bind(cfg.bindDn, cfg.bindPassword);
+    } catch (err) {
+      if (err instanceof InvalidCredentialsError) {
+        throw fail(502, "The directory rejected the service account. Check its name and password in Admin.");
+      }
+      throw unreachable(err);
+    }
+    let entries;
+    try {
+      ({ searchEntries: entries } = await client.search(cfg.baseDn, {
+        scope: "sub",
+        filter,
+        sizeLimit: limit,
+        attributes: ["mail", "displayName", "cn", "title", "department"],
+      }));
+    } catch (err) {
+      throw fail(502, `The directory search failed: ${err.message}`);
+    }
+    return entries
+      .map((raw) => {
+        const e = {};
+        for (const [key, value] of Object.entries(raw)) e[key.toLowerCase()] = value;
+        const email = first(e.mail).trim().toLowerCase();
+        if (!EMAIL_RE.test(email)) return null;
+        return {
+          name: first(e.displayname) || first(e.cn) || email,
+          email,
+          detail: [first(e.title), first(e.department)].filter(Boolean).join(" · "),
+        };
+      })
+      .filter(Boolean);
+  } finally {
+    await client.unbind().catch(() => {});
+  }
+}
+
 // ---------------------------------------------------------------- Entra ID
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -442,6 +495,7 @@ module.exports = {
   ldapReady,
   entraReady,
   ldapAuthenticate,
+  ldapSearchPeople,
   entraStart,
   entraFinish,
   createHandoff,

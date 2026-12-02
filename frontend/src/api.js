@@ -131,6 +131,7 @@ export const api = {
     }),
   signature: () => request("/api/auth/signature"),
   contacts: () => request("/api/contacts"),
+  people: (q) => request(`/api/people?q=${encodeURIComponent(q || "")}`),
   addContact: (body) =>
     request("/api/contacts", {
       method: "POST",

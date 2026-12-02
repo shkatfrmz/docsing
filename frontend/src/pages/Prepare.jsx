@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
+import PeopleInput from "../components/PeopleInput.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import { fieldLabel, recipientColor } from "../lib/fields.js";
 
@@ -350,9 +351,9 @@ export default function Prepare() {
                   <span className="prep-recipient-dot" aria-hidden="true">{i + 1}</span>
                   <div className="prep-recipient-fields">
                     <label className="sr-only" htmlFor={`rn-${s.id}`}>Name of recipient {i + 1}</label>
-                    <input id={`rn-${s.id}`} className="input" placeholder="Full name" value={s.name} onChange={(e) => updateSigner(s.id, { name: e.target.value })} />
+                    <PeopleInput browse id={`rn-${s.id}`} className="input" placeholder="Full name" value={s.name} onChange={(v) => updateSigner(s.id, { name: v })} onPick={(p) => updateSigner(s.id, { name: p.name, email: p.email })} />
                     <label className="sr-only" htmlFor={`re-${s.id}`}>Email of recipient {i + 1}</label>
-                    <input id={`re-${s.id}`} className="input" type="email" placeholder="Email" value={s.email} onChange={(e) => updateSigner(s.id, { email: e.target.value })} />
+                    <PeopleInput id={`re-${s.id}`} className="input" type="email" placeholder="Email" value={s.email} onChange={(v) => updateSigner(s.id, { email: v })} onPick={(p) => updateSigner(s.id, { name: p.name, email: p.email })} />
                     <label className="sr-only" htmlFor={`rr-${s.id}`}>Role of recipient {i + 1}</label>
                     <select id={`rr-${s.id}`} className="input" value={s.role} onChange={(e) => updateSigner(s.id, { role: e.target.value })}>
                       <option value="signer">Needs to sign</option>
@@ -403,9 +404,9 @@ export default function Prepare() {
             {cc.map((c, i) => (
               <div key={c.id} className="prep-cc">
                 <label className="sr-only" htmlFor={`cn-${c.id}`}>Name of copy recipient {i + 1}</label>
-                <input id={`cn-${c.id}`} className="input" placeholder="Name" value={c.name} onChange={(e) => updateCc(c.id, { name: e.target.value })} />
+                <PeopleInput browse id={`cn-${c.id}`} className="input" placeholder="Name" value={c.name} onChange={(v) => updateCc(c.id, { name: v })} onPick={(p) => updateCc(c.id, { name: p.name, email: p.email })} />
                 <label className="sr-only" htmlFor={`ce-${c.id}`}>Email of copy recipient {i + 1}</label>
-                <input id={`ce-${c.id}`} className="input" type="email" placeholder="Email" value={c.email} onChange={(e) => updateCc(c.id, { email: e.target.value })} />
+                <PeopleInput id={`ce-${c.id}`} className="input" type="email" placeholder="Email" value={c.email} onChange={(v) => updateCc(c.id, { email: v })} onPick={(p) => updateCc(c.id, { name: p.name, email: p.email })} />
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeCc(c.id)}>Remove</button>
               </div>
             ))}

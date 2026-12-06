@@ -386,3 +386,125 @@ test("the recipient picker suggests people from Active Directory, Entra ID, Docy
   assert.equal((await call("GET", "/api/people?q=om")).status, 401);
   await call("PUT", "/api/settings/auth", { token: admin, body: { entra: { enabled: false } } });
 });
+
+const LDAP_SETTINGS = {
+  enabled: true,
+  url: "",
+  bindDn: `cn=svc,${BASE}`,
+  bindPassword: "svc-pass",
+  baseDn: BASE,
+  allowedGroup: STAFF,
+  adminGroup: ADMINS,
+  syncHours: 6,
+};
+const SAMI = `cn=Sami New,ou=people,${BASE}`;
+const sync = (token = admin) => call("POST", "/api/settings/auth/ldap/sync", { token });
+const accounts = async () => Object.fromEntries((await call("GET", "/api/admin/users", { token: admin })).data.map((u) => [u.email, u]));
+
+test("syncing from Active Directory adds people, follows the admin group and skips the rest", async () => {
+  const saved = await call("PUT", "/api/settings/auth", { token: admin, body: { ldap: { ...LDAP_SETTINGS, url: ldapUrl } } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.ldap.syncHours, 6);
+
+  PEOPLE[`cn=Huda Admin,ou=people,${BASE}`].attrs.memberOf = [STAFF, ADMINS];
+  PEOPLE[SAMI] = {
+    password: "sami-pass",
+    attrs: { objectClass: ["top", "person", "user"], sAMAccountName: "sami", mail: "Sami@Corp.Example", displayName: "Sami New", memberOf: [STAFF, ADMINS] },
+  };
+  const before = await accounts();
+  assert.ok(!before["sami@corp.example"]);
+  assert.equal(before["huda@corp.example"].role, "user");
+
+  const res = await sync();
+  assert.equal(res.status, 200);
+  assert.equal(res.data.ok, true);
+  assert.equal(res.data.found, 5, "everyone with an email address; the printer has none");
+  assert.equal(res.data.created, 1);
+  assert.equal(res.data.disabled, 0);
+
+  const after = await accounts();
+  assert.equal(after["sami@corp.example"].name, "Sami New");
+  assert.equal(after["sami@corp.example"].authSource, "ldap");
+  assert.equal(after["sami@corp.example"].role, "admin", "in the admin group");
+  assert.equal(after["sami@corp.example"].lastLoginAt, null, "added by the sync, not by signing in");
+  assert.equal(after["huda@corp.example"].role, "admin", "added back to the admin group");
+  assert.ok(!after["nora@corp.example"], "outside the allowed group");
+  assert.ok(!after["omar.old@corp.example"], "disabled in the directory");
+
+  // A synced person signs in to the account the sync made.
+  const sami = await login("sami", "sami-pass");
+  assert.equal(sami.status, 200);
+  assert.equal(sami.data.user.id, after["sami@corp.example"].id);
+
+  const settings = await call("GET", "/api/settings/auth", { token: admin });
+  assert.equal(settings.data.sync.created, 1, "the last result is shown in Admin");
+});
+
+test("a sync disables accounts that left the directory or the group, and turns them back on", async () => {
+  const omar = await login("omar", "omar-pass");
+  assert.equal(omar.status, 200);
+  const omarEntry = PEOPLE[`cn=Omar Staff,ou=people,${BASE}`];
+  omarEntry.attrs.memberOf = [];
+  const samiEntry = PEOPLE[SAMI];
+  delete PEOPLE[SAMI];
+
+  const res = await sync();
+  assert.equal(res.status, 200);
+  assert.equal(res.data.disabled, 2);
+  const list = await accounts();
+  assert.equal(list["omar@corp.example"].disabled, true, "left the allowed group");
+  assert.equal(list["sami@corp.example"].disabled, true, "deleted from the directory");
+  assert.equal(list["root@example.com"].disabled, false, "DocySign accounts are never touched");
+  assert.equal(list["plain@example.com"].disabled, false);
+  assert.equal(list["layla@corp.example"].disabled, false, "Microsoft accounts are never touched");
+
+  assert.equal((await call("GET", "/api/auth/me", { token: omar.data.token })).status, 401, "signed out everywhere");
+  assert.equal((await login("omar", "omar-pass")).status, 403);
+  const picker = (await call("GET", "/api/people?q=sami", { token: admin })).data.people;
+  assert.ok(!picker.some((p) => p.email === "sami@corp.example"), "disabled accounts are not suggested");
+
+  omarEntry.attrs.memberOf = [STAFF];
+  const back = await sync();
+  assert.equal(back.data.enabled, 1);
+  assert.equal((await accounts())["omar@corp.example"].disabled, false);
+  assert.equal((await login("omar", "omar-pass")).status, 200);
+
+  // Signing in through the directory also turns an account back on.
+  PEOPLE[SAMI] = samiEntry;
+  const sami = await login("sami", "sami-pass");
+  assert.equal(sami.status, 200);
+  assert.equal(sami.data.user.disabled, false);
+});
+
+test("a sync that finds nobody changes nothing, and only admins can sync", async () => {
+  const before = await accounts();
+  const current = (await call("GET", "/api/settings/auth", { token: admin })).data;
+  await call("PUT", "/api/settings/auth", {
+    token: admin,
+    body: { ldap: { ...LDAP_SETTINGS, url: ldapUrl, allowedGroup: `cn=Nobody,ou=groups,${BASE}` } },
+  });
+  const res = await sync();
+  assert.equal(res.status, 409);
+  assert.match(res.data.error, /Nothing was changed/);
+  assert.deepEqual(
+    Object.values(await accounts()).map((u) => [u.email, u.disabled]),
+    Object.values(before).map((u) => [u.email, u.disabled]),
+    "nobody was disabled"
+  );
+  const status = (await call("GET", "/api/settings/auth", { token: admin })).data.sync;
+  assert.equal(status.ok, false);
+  assert.ok(status.lastSuccessAt, "the last sync that worked is still known");
+
+  await call("PUT", "/api/settings/auth", { token: admin, body: { ldap: { ...LDAP_SETTINGS, url: ldapUrl } } });
+  assert.equal(current.ldap.hasBindPassword, true);
+
+  const user = (await login("plain@example.com", "secret1")).data.token;
+  assert.equal((await sync(user)).status, 403);
+  assert.equal((await call("POST", "/api/settings/auth/ldap/sync")).status, 401);
+
+  // Without a service account there is nobody to read the directory as.
+  await call("PUT", "/api/settings/auth", { token: admin, body: { ldap: { ...LDAP_SETTINGS, url: ldapUrl, bindDn: "" } } });
+  const noService = await sync();
+  assert.equal(noService.status, 400);
+  assert.match(noService.data.error, /service account/);
+});

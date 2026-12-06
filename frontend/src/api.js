@@ -162,6 +162,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  syncDirectory: () => request("/api/settings/auth/ldap/sync", { method: "POST" }),
   testDirectory: (username, password) =>
     request("/api/settings/auth/ldap/test", {
       method: "POST",

@@ -10,6 +10,7 @@ const { requestEmail, completedEmail, reminderEmail, declinedEmail, voidedEmail,
 const smtp = require("./smtp");
 const directory = require("./directory");
 const people = require("./people");
+const adsync = require("./adsync");
 
 function loadEnvFile() {
   const envPath = path.join(__dirname, "..", ".env");
@@ -191,7 +192,7 @@ function auth(req, res, next) {
   const session = store.getSession(readToken(req));
   if (!session) return res.status(401).json({ error: "Please log in" });
   const user = store.getUser(session.userId);
-  if (!user) return res.status(401).json({ error: "Please log in" });
+  if (!user || user.disabled) return res.status(401).json({ error: "Please log in" });
   req.user = user;
   next();
 }
@@ -476,6 +477,7 @@ app.post("/api/auth/login", wrap(async (req, res) => {
   }
   // DocySign's own accounts first, then the company directory.
   let user = store.verifyUser(email, password);
+  if (user && user.disabled) user = null;
   const settings = directory.getSettings();
   if (!user && directory.ldapReady(settings)) {
     const person = await directory.ldapAuthenticate(email, password);
@@ -532,12 +534,17 @@ app.post("/api/auth/exchange", (req, res) => {
 });
 
 app.get("/api/settings/auth", auth, requireAdmin, (_req, res) => {
-  res.json({ ...directory.adminView(), defaultUserFilter: directory.DEFAULT_USER_FILTER });
+  res.json({ ...directory.adminView(), defaultUserFilter: directory.DEFAULT_USER_FILTER, sync: store.getDirectorySync() });
 });
 
 app.put("/api/settings/auth", auth, requireAdmin, (req, res) => {
-  res.json({ ...directory.saveSettings(req.body), defaultUserFilter: directory.DEFAULT_USER_FILTER });
+  res.json({ ...directory.saveSettings(req.body), defaultUserFilter: directory.DEFAULT_USER_FILTER, sync: store.getDirectorySync() });
 });
+
+// Creates, updates and disables accounts to match Active Directory.
+app.post("/api/settings/auth/ldap/sync", auth, requireAdmin, wrap(async (_req, res) => {
+  res.json(await adsync.runSync());
+}));
 
 // Lets an admin check the saved directory settings with a real account.
 app.post("/api/settings/auth/ldap/test", auth, requireAdmin, wrap(async (req, res) => {
@@ -1589,6 +1596,7 @@ if (require.main === module) {
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`DocySign API listening on ${PORT}`);
   });
+  adsync.startSchedule();
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
       console.error(`Port ${PORT} is already in use. Stop whatever is using it, or set PORT in .env to another port.`);

@@ -38,7 +38,7 @@ async function searchPeople(user, query) {
     lists.push(
       store
         .listUsers()
-        .filter((u) => u.id !== user.id && matches(q, u.name, u.email))
+        .filter((u) => u.id !== user.id && !u.disabled && matches(q, u.name, u.email))
         .map((u) => ({ name: u.name, email: u.email, detail: "", source: "docysign" }))
     );
   }

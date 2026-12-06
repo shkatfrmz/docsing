@@ -9,7 +9,8 @@ export default defineConfig({
     allowedHosts: [".monkeycode-ai.live"],
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:3001",
+        // Set API_PORT when the backend runs on another port.
+        target: `http://127.0.0.1:${process.env.API_PORT || 3001}`,
         changeOrigin: true,
         // Pass the visitor's address on, so the audit trail records it.
         xfwd: true,

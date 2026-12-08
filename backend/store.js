@@ -15,7 +15,12 @@ function ensureDir() {
   if (!fs.existsSync(STORE_FILE)) write(empty(), true);
 }
 
-function read() {
+// Set by init() when DOCYSIGN_SQL_CONNECTION is set: the data then lives in
+// SQL Server and this holds the in-memory copy the app reads from.
+let sqlStore = null;
+let memory = null;
+
+function readFile() {
   ensureDir();
   let data;
   try {
@@ -35,6 +40,13 @@ function read() {
     err.status = 500;
     throw err;
   }
+  return data;
+}
+
+function read() {
+  // Callers change what they get and only some of them write it back, so they
+  // always get their own copy, as they did when every read parsed the file.
+  const data = sqlStore ? structuredClone(memory) : readFile();
   data.users = data.users || [];
   data.sessions = data.sessions || [];
   data.envelopes = data.envelopes || [];
@@ -61,6 +73,12 @@ function read() {
 // Write to a temp file and rename it into place, so a crash mid-write leaves
 // the previous database intact instead of a half-written one.
 function write(data, skipEnsure) {
+  if (sqlStore) {
+    const copy = structuredClone(data);
+    sqlStore.save(copy); // throws before anything changes if a record cannot be saved
+    memory = copy;
+    return;
+  }
   if (!skipEnsure) ensureDir();
   const tmp = `${STORE_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
@@ -619,7 +637,53 @@ function deleteTemplate(userId, id) {
   return tpl;
 }
 
+// Call once before serving requests. With DOCYSIGN_SQL_CONNECTION set, the data
+// is loaded from SQL Server; the first time, an existing data/db.json is
+// copied in (the file itself is left alone). Without it, data/db.json is used.
+async function init({ connectionString = process.env.DOCYSIGN_SQL_CONNECTION, log = console } = {}) {
+  if (sqlStore) await close();
+  if (!connectionString) return { storage: "file", file: STORE_FILE };
+  const { createSqlStore } = require("./sqlstore");
+  const next = createSqlStore(connectionString, log);
+  let data = await next.open();
+  let imported = 0;
+  if (next.isEmpty(data) && fs.existsSync(STORE_FILE)) {
+    const fileData = readFile();
+    imported = ["users", "envelopes", "mail", "contacts", "templates"]
+      .reduce((n, k) => n + (fileData[k] || []).length, 0);
+    try {
+      await next.saveNow(fileData);
+    } catch (err) {
+      await next.close().catch(() => {});
+      throw new Error(`Could not copy ${STORE_FILE} into SQL Server: ${err.message}`);
+    }
+    data = fileData;
+    if (imported) log.log(`DocySign: copied ${imported} records from ${STORE_FILE} into SQL Server.`);
+  }
+  sqlStore = next;
+  memory = data;
+  read(); // applies the same clean-up as a file load, and saves it if needed
+  return { storage: "sql", imported };
+}
+
+// Waits until every change is saved, then disconnects from SQL Server.
+async function close() {
+  if (!sqlStore) return;
+  const current = sqlStore;
+  sqlStore = null;
+  memory = null;
+  await current.close();
+}
+
+function storageStatus() {
+  if (!sqlStore) return { storage: "file" };
+  return { storage: "sql", ...sqlStore.status() };
+}
+
 module.exports = {
+  init,
+  close,
+  storageStatus,
   publicUser,
   isAdmin,
   listUsers,

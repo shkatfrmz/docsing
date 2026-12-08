@@ -1592,7 +1592,18 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: message });
 });
 
-if (require.main === module) {
+async function start() {
+  try {
+    const storage = await store.init();
+    console.log(
+      storage.storage === "sql"
+        ? "DocySign data: SQL Server (DOCYSIGN_SQL_CONNECTION)"
+        : `DocySign data: ${storage.file}`
+    );
+  } catch (err) {
+    console.error(`Could not open the DocySign data: ${err.message}`);
+    process.exit(1);
+  }
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`DocySign API listening on ${PORT}`);
   });
@@ -1605,6 +1616,28 @@ if (require.main === module) {
     }
     process.exit(1);
   });
+
+  // Give changes still on their way to SQL Server a moment to land.
+  let stopping = false;
+  const stop = (signal) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`DocySign: ${signal} received, saving and stopping.`);
+    server.close();
+    const giveUp = setTimeout(() => {
+      const { pending } = store.storageStatus();
+      if (pending) console.error(`DocySign: stopped with ${pending} change(s) not saved to SQL Server.`);
+      process.exit(1);
+    }, 10000);
+    store.close().then(
+      () => { clearTimeout(giveUp); process.exit(0); },
+      (err) => { console.error(err); process.exit(1); }
+    );
+  };
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
 }
+
+if (require.main === module) start();
 
 module.exports = { app };

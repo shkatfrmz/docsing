@@ -456,7 +456,7 @@ test("a sync disables accounts that left the directory or the group, and turns t
   assert.equal(list["sami@corp.example"].disabled, true, "deleted from the directory");
   assert.equal(list["root@example.com"].disabled, false, "DocySign accounts are never touched");
   assert.equal(list["plain@example.com"].disabled, false);
-  assert.equal(list["layla@corp.example"].disabled, false, "Microsoft accounts are never touched");
+  assert.equal(list["layla@corp.example"].disabled, false, "Microsoft accounts of people not in AD are never touched");
 
   assert.equal((await call("GET", "/api/auth/me", { token: omar.data.token })).status, 401, "signed out everywhere");
   assert.equal((await login("omar", "omar-pass")).status, 403);
@@ -474,6 +474,69 @@ test("a sync disables accounts that left the directory or the group, and turns t
   const sami = await login("sami", "sami-pass");
   assert.equal(sami.status, 200);
   assert.equal(sami.data.user.disabled, false);
+});
+
+test("Active Directory stays in charge of its accounts when people sign in with Microsoft", async () => {
+  // The Admin form saves every section at once, so keep the AD settings.
+  const current = (await call("GET", "/api/settings/auth", { token: admin })).data;
+  const both = await call("PUT", "/api/settings/auth", {
+    token: admin,
+    body: { ...current, entra: { enabled: true, tenantId: TENANT, clientId: CLIENT, clientSecret: "entra-secret", allowedGroup: GROUP_USERS, adminGroup: GROUP_ADMINS } },
+  });
+  assert.equal(both.data.ldap.ready, true);
+  assert.equal(both.data.entra.ready, true);
+  const signIn = async (email, groups) => {
+    const { back } = await microsoftSignIn({ preferred_username: email, name: "From Microsoft", groups });
+    const code = back.searchParams.get("code");
+    if (!code) return { error: back.searchParams.get("error") };
+    return (await call("POST", "/api/auth/exchange", { body: { code } })).data;
+  };
+  const omarEntry = PEOPLE[`cn=Omar Staff,ou=people,${BASE}`];
+  const omarId = (await accounts())["omar@corp.example"].id;
+
+  // Omar, an Active Directory account, signs in with Microsoft. Microsoft's
+  // admin group does not promote him: Active Directory's groups decide roles.
+  const first = await signIn("omar@corp.example", [GROUP_USERS, GROUP_ADMINS]);
+  assert.equal(first.user.id, omarId, "the same account");
+  assert.equal(first.user.authSource, "ldap", "still managed by Active Directory");
+  assert.equal(first.user.lastSignInSource, "entra");
+  assert.equal(first.user.role, "user");
+
+  // Removed from the group in AD: the sync turns him off and Microsoft cannot turn him back on.
+  omarEntry.attrs.memberOf = [];
+  assert.equal((await sync()).data.disabled, 1);
+  assert.equal((await call("GET", "/api/auth/me", { token: first.token })).status, 401);
+  const refused = await signIn("omar@corp.example", [GROUP_USERS]);
+  assert.match(refused.error, /turned off because Active Directory/);
+  assert.equal((await accounts())["omar@corp.example"].disabled, true);
+  omarEntry.attrs.memberOf = [STAFF];
+  assert.equal((await sync()).data.enabled, 1);
+
+  // Zaid is in AD but signs in with Microsoft before any sync: the next sync takes the account over.
+  const ZAID = `cn=Zaid Early,ou=people,${BASE}`;
+  PEOPLE[ZAID] = {
+    password: "zaid-pass",
+    attrs: { objectClass: ["top", "person", "user"], sAMAccountName: "zaid", mail: "zaid@corp.example", displayName: "Zaid Early", memberOf: [STAFF] },
+  };
+  try {
+    const zaid = await signIn("zaid@corp.example", [GROUP_USERS]);
+    assert.equal(zaid.user.authSource, "entra", "nothing knew him yet");
+    const res = await sync();
+    assert.equal(res.data.created, 0, "his existing account is used");
+    const taken = (await accounts())["zaid@corp.example"];
+    assert.equal(taken.id, zaid.user.id);
+    assert.equal(taken.authSource, "ldap");
+    PEOPLE[ZAID].attrs.memberOf = [];
+    await sync();
+    assert.equal((await accounts())["zaid@corp.example"].disabled, true, "removing him in AD now works");
+
+    // Microsoft accounts of people who are not in AD are still left alone.
+    assert.equal((await accounts())["layla@corp.example"].authSource, "entra");
+    assert.equal((await accounts())["layla@corp.example"].disabled, false);
+  } finally {
+    delete PEOPLE[ZAID];
+    await call("PUT", "/api/settings/auth", { token: admin, body: { ...current, entra: { enabled: false } } });
+  }
 });
 
 test("a sync that finds nobody changes nothing, and only admins can sync", async () => {

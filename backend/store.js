@@ -15,7 +15,12 @@ function ensureDir() {
   if (!fs.existsSync(STORE_FILE)) write(empty(), true);
 }
 
-function read() {
+// Set by init() when DOCYSIGN_SQL_CONNECTION is set: the data then lives in
+// SQL Server and this holds the in-memory copy the app reads from.
+let sqlStore = null;
+let memory = null;
+
+function readFile() {
   ensureDir();
   let data;
   try {
@@ -35,6 +40,13 @@ function read() {
     err.status = 500;
     throw err;
   }
+  return data;
+}
+
+function read() {
+  // Callers change what they get and only some of them write it back, so they
+  // always get their own copy, as they did when every read parsed the file.
+  const data = sqlStore ? structuredClone(memory) : readFile();
   data.users = data.users || [];
   data.sessions = data.sessions || [];
   data.envelopes = data.envelopes || [];
@@ -61,6 +73,12 @@ function read() {
 // Write to a temp file and rename it into place, so a crash mid-write leaves
 // the previous database intact instead of a half-written one.
 function write(data, skipEnsure) {
+  if (sqlStore) {
+    const copy = structuredClone(data);
+    sqlStore.save(copy); // throws before anything changes if a record cannot be saved
+    memory = copy;
+    return;
+  }
   if (!skipEnsure) ensureDir();
   const tmp = `${STORE_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
@@ -85,6 +103,9 @@ function publicUser(user) {
     // the allowed group. A disabled account cannot sign in.
     disabled: !!user.disabled,
     lastLoginAt: user.lastLoginAt || null,
+    // How they last signed in ("ldap", "entra" or "local"), which can differ
+    // from authSource: an Active Directory account may sign in with Microsoft.
+    lastSignInSource: user.lastSignInSource || null,
     hasSignature: !!(user.signature && String(user.signature).startsWith("data:image")),
     hasInitials: !!(user.initials && String(user.initials).startsWith("data:image")),
   };
@@ -139,11 +160,29 @@ function countUsers() {
  * Finds or creates the account for someone who signed in through the
  * directory. `admin` true/false follows a directory group; undefined leaves
  * the role alone. The last admin is never demoted.
+ *
+ * `adManaged` is true while the Active Directory sync is set up. Accounts that
+ * came from Active Directory then stay under its control when the person signs
+ * in another way (Microsoft): that sign-in cannot turn a disabled account back
+ * on or change its role, so removing someone in Active Directory always works.
  */
-function upsertDirectoryUser({ email, name, source, admin }) {
+function upsertDirectoryUser({ email, name, source, admin, adManaged = false }) {
   const data = read();
   const key = String(email || "").trim().toLowerCase();
   let user = data.users.find((u) => u.email === key);
+  if (user && adManaged && source !== "ldap" && user.authSource === "ldap") {
+    if (user.disabled) {
+      const err = new Error(
+        "Your DocySign account is turned off because Active Directory no longer gives you access. Ask your DocySign admin."
+      );
+      err.status = 403;
+      throw err;
+    }
+    user.lastSignInSource = source;
+    user.lastLoginAt = new Date().toISOString();
+    write(data);
+    return user;
+  }
   if (!user) {
     // A random password nobody knows: this account only signs in through the directory.
     const salt = crypto.randomBytes(16).toString("hex");
@@ -171,6 +210,7 @@ function upsertDirectoryUser({ email, name, source, admin }) {
   if (admin === false && user.role === "admin") {
     if (data.users.filter((u) => u.role === "admin").length > 1) user.role = "user";
   }
+  user.lastSignInSource = source;
   user.lastLoginAt = new Date().toISOString();
   write(data);
   return user;
@@ -181,7 +221,9 @@ function upsertDirectoryUser({ email, name, source, admin }) {
  * ({ email, name, active, admin }). Creates accounts for active people who
  * have none, updates names and, when admin is set, roles, and disables
  * accounts that came from Active Directory but are no longer active there.
- * Accounts with a DocySign password, and Microsoft accounts, are left alone.
+ * A Microsoft account whose person is in Active Directory is taken over, so
+ * the directory decides who has access. Accounts with a DocySign password, and
+ * Microsoft accounts of people not in Active Directory, are left alone.
  * Nothing is deleted: envelopes and signed PDFs stay with their owners.
  */
 function syncDirectoryUsers(people) {
@@ -220,11 +262,15 @@ function syncDirectoryUsers(people) {
       result.created++;
       continue;
     }
-    if (user.authSource !== "ldap") {
+    let changed = false;
+    if (user.authSource === "entra") {
+      // Signed in with Microsoft before the sync knew them: the directory owns it now.
+      user.authSource = "ldap";
+      changed = true;
+    } else if (user.authSource !== "ldap") {
       result.skipped++;
       continue;
     }
-    let changed = false;
     const name = String(person.name || "").trim().slice(0, 200);
     if (name && name !== user.name) {
       user.name = name;
@@ -278,6 +324,34 @@ function saveDirectorySyncError(message) {
   };
   write(data);
   return data.directorySync;
+}
+
+// Site-wide options set in Admin, such as the public address used in links.
+function getSiteSettings() {
+  return read().site || {};
+}
+
+function saveSiteSettings(patch) {
+  const data = read();
+  const next = { ...(data.site || {}), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === "" || next[key] == null) delete next[key];
+  if (Object.keys(next).length) data.site = next;
+  else delete data.site;
+  write(data);
+  return data.site || {};
+}
+
+// HTTPS certificate options (the files themselves are kept on disk).
+function getCertificateSettings() {
+  return read().certificate || null;
+}
+
+function saveCertificateSettings(settings) {
+  const data = read();
+  if (settings) data.certificate = settings;
+  else delete data.certificate;
+  write(data);
+  return data.certificate || null;
 }
 
 function getAuthSettings() {
@@ -619,7 +693,53 @@ function deleteTemplate(userId, id) {
   return tpl;
 }
 
+// Call once before serving requests. With DOCYSIGN_SQL_CONNECTION set, the data
+// is loaded from SQL Server; the first time, an existing data/db.json is
+// copied in (the file itself is left alone). Without it, data/db.json is used.
+async function init({ connectionString = process.env.DOCYSIGN_SQL_CONNECTION, log = console } = {}) {
+  if (sqlStore) await close();
+  if (!connectionString) return { storage: "file", file: STORE_FILE };
+  const { createSqlStore } = require("./sqlstore");
+  const next = createSqlStore(connectionString, log);
+  let data = await next.open();
+  let imported = 0;
+  if (next.isEmpty(data) && fs.existsSync(STORE_FILE)) {
+    const fileData = readFile();
+    imported = ["users", "envelopes", "mail", "contacts", "templates"]
+      .reduce((n, k) => n + (fileData[k] || []).length, 0);
+    try {
+      await next.saveNow(fileData);
+    } catch (err) {
+      await next.close().catch(() => {});
+      throw new Error(`Could not copy ${STORE_FILE} into SQL Server: ${err.message}`);
+    }
+    data = fileData;
+    if (imported) log.log(`DocySign: copied ${imported} records from ${STORE_FILE} into SQL Server.`);
+  }
+  sqlStore = next;
+  memory = data;
+  read(); // applies the same clean-up as a file load, and saves it if needed
+  return { storage: "sql", imported };
+}
+
+// Waits until every change is saved, then disconnects from SQL Server.
+async function close() {
+  if (!sqlStore) return;
+  const current = sqlStore;
+  sqlStore = null;
+  memory = null;
+  await current.close();
+}
+
+function storageStatus() {
+  if (!sqlStore) return { storage: "file" };
+  return { storage: "sql", ...sqlStore.status() };
+}
+
 module.exports = {
+  init,
+  close,
+  storageStatus,
   publicUser,
   isAdmin,
   listUsers,
@@ -644,6 +764,10 @@ module.exports = {
   saveDirectorySyncError,
   getAuthSettings,
   saveAuthSettings,
+  getCertificateSettings,
+  saveCertificateSettings,
+  getSiteSettings,
+  saveSiteSettings,
   listEnvelopes,
   getEnvelope,
   getByToken,

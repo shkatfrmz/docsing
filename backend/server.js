@@ -11,8 +11,11 @@ const smtp = require("./smtp");
 const directory = require("./directory");
 const people = require("./people");
 const adsync = require("./adsync");
+const certificate = require("./certificate");
 
 function loadEnvFile() {
+  // Tests set up their own environment; this machine's .env must not leak in.
+  if (process.env.NODE_TEST_CONTEXT) return;
   const envPath = path.join(__dirname, "..", ".env");
   if (!fs.existsSync(envPath)) return;
   for (const raw of fs.readFileSync(envPath, "utf8").split("\n")) {
@@ -39,7 +42,13 @@ const UPLOADS = process.env.DOCYSIGN_UPLOADS_DIR || path.join(__dirname, "upload
 const FRONTEND_DIST = path.join(__dirname, "..", "frontend", "dist");
 // Public address of the app, used for links in emails. When unset, the
 // address the sender was using when they sent the envelope is used instead.
-const APP_URL = cleanOrigin(process.env.APP_URL);
+// An admin can set it in Admin, which wins over APP_URL in .env.
+const ENV_APP_URL = cleanOrigin(process.env.APP_URL);
+let savedAppUrl; // cached; undefined until first read, reset when an admin saves
+function appUrl() {
+  if (savedAppUrl === undefined) savedAppUrl = cleanOrigin(store.getSiteSettings().appUrl);
+  return savedAppUrl || ENV_APP_URL;
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 if (!fs.existsSync(UPLOADS)) fs.mkdirSync(UPLOADS, { recursive: true });
@@ -94,6 +103,8 @@ app.use((_req, res, next) => {
   res.setHeader("Referrer-Policy", "same-origin");
   next();
 });
+certificate.attach(app);
+app.use(certificate.redirect);
 app.use(express.json({ limit: "12mb" }));
 
 // Express 4 does not catch rejected promises from async handlers.
@@ -213,7 +224,7 @@ function canView(env, user) {
 // Where the person making this request is using the app from.
 function requestOrigin(req) {
   return (
-    APP_URL ||
+    appUrl() ||
     cleanOrigin(req.headers.origin) ||
     cleanOrigin(req.headers.referer) ||
     cleanOrigin(`${req.protocol}://${req.get("host")}`) ||
@@ -225,7 +236,7 @@ function requestOrigin(req) {
 // used. Signing requests are unauthenticated, so the address must never come
 // from the person signing.
 function appOrigin(req, env) {
-  return APP_URL || (env && cleanOrigin(env.origin)) || requestOrigin(req);
+  return appUrl() || (env && cleanOrigin(env.origin)) || requestOrigin(req);
 }
 
 function activeSmtp() {
@@ -507,14 +518,20 @@ app.get("/api/auth/entra/start", (req, res) => {
 app.get("/api/auth/entra/callback", wrap(async (req, res) => {
   // This request arrives from Microsoft, so its Referer is not ours: work out
   // our own address from where the request landed.
-  const fallback = APP_URL || cleanOrigin(`${req.protocol}://${req.get("x-forwarded-host") || req.get("host")}`) || requestOrigin(req);
+  const fallback = appUrl() || cleanOrigin(`${req.protocol}://${req.get("x-forwarded-host") || req.get("host")}`) || requestOrigin(req);
   const back = (origin, message) => res.redirect(`${origin}/login?error=${encodeURIComponent(message)}`);
   if (req.query.error) {
     return back(fallback, req.query.error === "access_denied" ? "Sign-in was cancelled." : "Microsoft could not sign you in.");
   }
   try {
     const result = await directory.entraFinish({ code: req.query.code, state: req.query.state });
-    const user = store.upsertDirectoryUser({ ...result.person, source: "entra" });
+    const settings = directory.getSettings();
+    const user = store.upsertDirectoryUser({
+      ...result.person,
+      source: "entra",
+      // While the Active Directory sync runs, it decides who has access.
+      adManaged: directory.ldapReady(settings) && !!settings.ldap.bindDn,
+    });
     const session = store.createSession(user.id);
     const query = new URLSearchParams({ code: directory.createHandoff(session.token) });
     if (result.next) query.set("next", result.next);
@@ -710,6 +727,57 @@ app.get("/api/stats", auth, (req, res) => {
     sentCount: all.filter((e) => e.ownerId === req.user.id).length,
   });
 });
+
+// The address people use to reach DocySign, used in every emailed link.
+function siteView() {
+  const saved = cleanOrigin(store.getSiteSettings().appUrl);
+  return { appUrl: saved, envAppUrl: ENV_APP_URL, effective: saved || ENV_APP_URL };
+}
+
+app.get("/api/settings/site", auth, requireAdmin, (_req, res) => {
+  res.json(siteView());
+});
+
+app.put("/api/settings/site", auth, requireAdmin, (req, res) => {
+  let raw = String((req.body && req.body.appUrl) || "").trim();
+  if (raw && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
+  const origin = cleanOrigin(raw);
+  if (raw && !origin) {
+    return res.status(400).json({ error: "Enter a web address such as https://docysign.example.com" });
+  }
+  if (origin && new URL(raw).pathname.replace(/\/+$/, "")) {
+    return res.status(400).json({ error: "Enter only the address, without a path, for example https://docysign.example.com" });
+  }
+  store.saveSiteSettings({ appUrl: origin });
+  savedAppUrl = undefined;
+  res.json(siteView());
+});
+
+// HTTPS certificate. Files are read into memory, checked, and only written to
+// disk once DocySign is serving HTTPS with them.
+const certUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 256 * 1024, files: 3, fields: 10 },
+}).fields([{ name: "pfx", maxCount: 1 }, { name: "cert", maxCount: 1 }, { name: "key", maxCount: 1 }, { name: "chain", maxCount: 1 }]);
+
+app.get("/api/settings/certificate", auth, requireAdmin, (_req, res) => {
+  res.json(certificate.status());
+});
+
+app.post("/api/settings/certificate", auth, requireAdmin, certUpload, wrap(async (req, res) => {
+  const b = req.body || {};
+  res.json(await certificate.apply({
+    kind: b.kind,
+    files: req.files,
+    passphrase: b.passphrase,
+    port: b.port,
+    redirectHttp: b.redirectHttp === true || b.redirectHttp === "true",
+  }));
+}));
+
+app.delete("/api/settings/certificate", auth, requireAdmin, wrap(async (_req, res) => {
+  res.json(await certificate.remove());
+}));
 
 app.get("/api/settings/smtp", auth, requireAdmin, (_req, res) => {
   res.json(smtp.publicSettings(activeSmtp()));
@@ -1578,12 +1646,16 @@ if (fs.existsSync(path.join(FRONTEND_DIST, "index.html"))) {
   });
 }
 
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
   if (res.headersSent) return;
   let status = err.status || err.statusCode;
   if (!status) status = err.name === "MulterError" ? 400 : 500;
   let message = err.message || "Request failed";
-  if (err.code === "LIMIT_FILE_SIZE") message = "That PDF is larger than 20 MB";
+  if (err.code === "LIMIT_FILE_SIZE") {
+    message = req.path.startsWith("/api/settings/certificate")
+      ? "Certificate files are at most 256 KB."
+      : "That PDF is larger than 20 MB";
+  }
   if (status >= 500) {
     console.error(err);
     // Errors raised on purpose carry a status and a message meant for people.
@@ -1608,6 +1680,7 @@ async function start() {
     console.log(`DocySign API listening on ${PORT}`);
   });
   adsync.startSchedule();
+  certificate.start();
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
       console.error(`Port ${PORT} is already in use. Stop whatever is using it, or set PORT in .env to another port.`);
@@ -1624,6 +1697,7 @@ async function start() {
     stopping = true;
     console.log(`DocySign: ${signal} received, saving and stopping.`);
     server.close();
+    certificate.stop();
     const giveUp = setTimeout(() => {
       const { pending } = store.storageStatus();
       if (pending) console.error(`DocySign: stopped with ${pending} change(s) not saved to SQL Server.`);

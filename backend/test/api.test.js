@@ -222,6 +222,42 @@ test("email links use the sender's address, never one supplied by a signer", asy
   assert.match(otherMail.data[0].link, /^https:\/\/docs\.example\.com\/sign\//);
 });
 
+test("an admin can set the site address that email links use", async () => {
+  // user1 is the first account, so the admin.
+  const login = await call("POST", "/api/auth/login", { body: { email: "user1@example.com", password: "secret1" } });
+  assert.equal(login.status, 200);
+  const admin = login.data.token;
+  const owner = await newUser("Owner Site");
+  const other = await newUser("Other Site");
+
+  assert.equal((await call("PUT", "/api/settings/site", { token: owner.token, body: { appUrl: "https://x.example" } })).status, 403);
+  for (const bad of ["not a url at all", "ftp://files.example.com", "https://sign.example.com/some/path"]) {
+    const res = await call("PUT", "/api/settings/site", { token: admin, body: { appUrl: bad } });
+    assert.equal(res.status, 400, bad);
+  }
+
+  // No scheme means https, and a trailing slash is dropped.
+  const saved = await call("PUT", "/api/settings/site", { token: admin, body: { appUrl: "sign.example.com/" } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.appUrl, "https://sign.example.com");
+  assert.equal((await call("GET", "/api/settings/site", { token: admin })).data.effective, "https://sign.example.com");
+
+  // It wins over the address the sender is using.
+  const env = await draft(owner, other);
+  assert.equal((await send(owner, env.id, { Origin: "https://docs.example.com" })).status, 200);
+  const mail = await call("GET", "/api/mail", { token: owner.token });
+  assert.match(mail.data[0].link, /^https:\/\/sign\.example\.com\/sign\//);
+
+  // Clearing it goes back to the sender's address.
+  const cleared = await call("PUT", "/api/settings/site", { token: admin, body: { appUrl: "" } });
+  assert.equal(cleared.data.appUrl, "");
+  assert.equal(cleared.data.effective, "");
+  const env2 = await draft(owner, other);
+  assert.equal((await send(owner, env2.id, { Origin: "https://docs.example.com" })).status, 200);
+  const mail2 = await call("GET", "/api/mail", { token: owner.token });
+  assert.match(mail2.data[0].link, /^https:\/\/docs\.example\.com\/sign\//);
+});
+
 test("signing in order, through to a completed PDF", async () => {
   const owner = await newUser("Owner Five");
   const other = await newUser("محمد بن عبدالله");

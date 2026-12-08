@@ -103,6 +103,9 @@ function publicUser(user) {
     // the allowed group. A disabled account cannot sign in.
     disabled: !!user.disabled,
     lastLoginAt: user.lastLoginAt || null,
+    // How they last signed in ("ldap", "entra" or "local"), which can differ
+    // from authSource: an Active Directory account may sign in with Microsoft.
+    lastSignInSource: user.lastSignInSource || null,
     hasSignature: !!(user.signature && String(user.signature).startsWith("data:image")),
     hasInitials: !!(user.initials && String(user.initials).startsWith("data:image")),
   };
@@ -157,11 +160,29 @@ function countUsers() {
  * Finds or creates the account for someone who signed in through the
  * directory. `admin` true/false follows a directory group; undefined leaves
  * the role alone. The last admin is never demoted.
+ *
+ * `adManaged` is true while the Active Directory sync is set up. Accounts that
+ * came from Active Directory then stay under its control when the person signs
+ * in another way (Microsoft): that sign-in cannot turn a disabled account back
+ * on or change its role, so removing someone in Active Directory always works.
  */
-function upsertDirectoryUser({ email, name, source, admin }) {
+function upsertDirectoryUser({ email, name, source, admin, adManaged = false }) {
   const data = read();
   const key = String(email || "").trim().toLowerCase();
   let user = data.users.find((u) => u.email === key);
+  if (user && adManaged && source !== "ldap" && user.authSource === "ldap") {
+    if (user.disabled) {
+      const err = new Error(
+        "Your DocySign account is turned off because Active Directory no longer gives you access. Ask your DocySign admin."
+      );
+      err.status = 403;
+      throw err;
+    }
+    user.lastSignInSource = source;
+    user.lastLoginAt = new Date().toISOString();
+    write(data);
+    return user;
+  }
   if (!user) {
     // A random password nobody knows: this account only signs in through the directory.
     const salt = crypto.randomBytes(16).toString("hex");
@@ -189,6 +210,7 @@ function upsertDirectoryUser({ email, name, source, admin }) {
   if (admin === false && user.role === "admin") {
     if (data.users.filter((u) => u.role === "admin").length > 1) user.role = "user";
   }
+  user.lastSignInSource = source;
   user.lastLoginAt = new Date().toISOString();
   write(data);
   return user;
@@ -199,7 +221,9 @@ function upsertDirectoryUser({ email, name, source, admin }) {
  * ({ email, name, active, admin }). Creates accounts for active people who
  * have none, updates names and, when admin is set, roles, and disables
  * accounts that came from Active Directory but are no longer active there.
- * Accounts with a DocySign password, and Microsoft accounts, are left alone.
+ * A Microsoft account whose person is in Active Directory is taken over, so
+ * the directory decides who has access. Accounts with a DocySign password, and
+ * Microsoft accounts of people not in Active Directory, are left alone.
  * Nothing is deleted: envelopes and signed PDFs stay with their owners.
  */
 function syncDirectoryUsers(people) {
@@ -238,11 +262,15 @@ function syncDirectoryUsers(people) {
       result.created++;
       continue;
     }
-    if (user.authSource !== "ldap") {
+    let changed = false;
+    if (user.authSource === "entra") {
+      // Signed in with Microsoft before the sync knew them: the directory owns it now.
+      user.authSource = "ldap";
+      changed = true;
+    } else if (user.authSource !== "ldap") {
       result.skipped++;
       continue;
     }
-    let changed = false;
     const name = String(person.name || "").trim().slice(0, 200);
     if (name && name !== user.name) {
       user.name = name;
@@ -296,6 +324,34 @@ function saveDirectorySyncError(message) {
   };
   write(data);
   return data.directorySync;
+}
+
+// Site-wide options set in Admin, such as the public address used in links.
+function getSiteSettings() {
+  return read().site || {};
+}
+
+function saveSiteSettings(patch) {
+  const data = read();
+  const next = { ...(data.site || {}), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === "" || next[key] == null) delete next[key];
+  if (Object.keys(next).length) data.site = next;
+  else delete data.site;
+  write(data);
+  return data.site || {};
+}
+
+// HTTPS certificate options (the files themselves are kept on disk).
+function getCertificateSettings() {
+  return read().certificate || null;
+}
+
+function saveCertificateSettings(settings) {
+  const data = read();
+  if (settings) data.certificate = settings;
+  else delete data.certificate;
+  write(data);
+  return data.certificate || null;
 }
 
 function getAuthSettings() {
@@ -708,6 +764,10 @@ module.exports = {
   saveDirectorySyncError,
   getAuthSettings,
   saveAuthSettings,
+  getCertificateSettings,
+  saveCertificateSettings,
+  getSiteSettings,
+  saveSiteSettings,
   listEnvelopes,
   getEnvelope,
   getByToken,

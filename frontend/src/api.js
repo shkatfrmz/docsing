@@ -169,6 +169,26 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
     }),
+  site: () => request("/api/settings/site"),
+  saveSite: (body) =>
+    request("/api/settings/site", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  certificate: () => request("/api/settings/certificate"),
+  // fields: { kind, passphrase, port, redirectHttp }; files: { pfx } or { cert, key, chain }.
+  applyCertificate: (fields, files = {}) => {
+    const fd = new FormData();
+    for (const [name, value] of Object.entries(fields)) {
+      if (value !== undefined && value !== null) fd.append(name, String(value));
+    }
+    for (const [name, file] of Object.entries(files)) {
+      if (file) fd.append(name, file);
+    }
+    return request("/api/settings/certificate", { method: "POST", body: fd });
+  },
+  removeCertificate: () => request("/api/settings/certificate", { method: "DELETE" }),
   smtp: () => request("/api/settings/smtp"),
   saveSmtp: (body) =>
     request("/api/settings/smtp", {

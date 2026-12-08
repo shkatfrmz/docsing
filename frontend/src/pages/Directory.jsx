@@ -351,7 +351,9 @@ export default function Directory() {
           Adds an account for every enabled user with an email address (only members of the allowed group, if one is
           set) and updates names and admin roles. Accounts whose directory user is disabled, deleted or no longer in
           the allowed group are disabled here; their documents are kept, and signing in through the directory again
-          turns them back on. Accounts with a DocySign password are never changed.
+          turns them back on. Active Directory stays in charge of these accounts even when people sign in with
+          Microsoft: that cannot turn a disabled account back on, and a Microsoft account of someone in Active
+          Directory is taken over by the sync. Accounts with a DocySign password are never changed.
         </p>
         {!canSync && (
           <p className="hint">Save the directory server, search base and service account above to sync.</p>
@@ -360,7 +362,7 @@ export default function Directory() {
           <div className="ok" role="status">
             Last sync {when(sync.at)}: {sync.found} found in the directory, {sync.created} added, {sync.updated} updated,{" "}
             {sync.disabled} disabled, {sync.enabled} enabled again, {sync.unchanged} unchanged
-            {sync.skipped ? `, ${sync.skipped} skipped (DocySign or Microsoft accounts)` : ""}.
+            {sync.skipped ? `, ${sync.skipped} skipped (accounts with a DocySign password)` : ""}.
           </div>
         )}
         {sync && !sync.ok && !syncError && (

@@ -13,6 +13,8 @@ function badgeClass(status) {
   return "badge badge-draft";
 }
 
+const SIGN_IN_SOURCE = { local: "DocySign", ldap: "Active Directory", entra: "Microsoft" };
+
 const EMPTY = {
   name: "",
   email: "",
@@ -214,6 +216,7 @@ export default function Admin() {
                 <tr>
                   <th>Name</th>
                   <th>Email</th>
+                  <th>Sign-in</th>
                   <th>Role</th>
                   <th></th>
                 </tr>
@@ -226,6 +229,17 @@ export default function Admin() {
                       {u.id === user.id ? <span className="meta"> (you)</span> : null}
                     </td>
                     <td>{u.email}</td>
+                    <td>
+                      {SIGN_IN_SOURCE[u.authSource] || "DocySign"}
+                      {u.disabled && (
+                        <>
+                          {" "}
+                          <span className="badge badge-declined" title="Disabled, removed or outside the allowed group in Active Directory">
+                            disabled
+                          </span>
+                        </>
+                      )}
+                    </td>
                     <td>
                       <span className={badgeClass(u.role)}>{u.role}</span>
                     </td>

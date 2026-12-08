@@ -12,6 +12,13 @@ const DEFAULT_USER_FILTER =
 // Active Directory's rule for "is a member of this group, directly or
 // through other groups".
 const NESTED_MEMBER_RULE = "1.2.840.113556.1.4.1941";
+// How often accounts can be synced from Active Directory automatically.
+const SYNC_HOURS = [0, 1, 6, 12, 24];
+
+function syncHours(value) {
+  const n = Number(value);
+  return SYNC_HOURS.includes(n) ? n : 0;
+}
 
 function fail(status, message) {
   const err = new Error(message);
@@ -37,6 +44,7 @@ function envSettings() {
       adminGroup: text(env.LDAP_ADMIN_GROUP),
       startTls: flag(env.LDAP_START_TLS),
       allowSelfSigned: flag(env.LDAP_ALLOW_SELF_SIGNED),
+      syncHours: syncHours(env.LDAP_SYNC_HOURS),
     },
     entra: {
       enabled: !!(env.ENTRA_TENANT_ID && env.ENTRA_CLIENT_ID),
@@ -96,6 +104,7 @@ function adminView() {
       adminGroup: s.ldap.adminGroup,
       startTls: !!s.ldap.startTls,
       allowSelfSigned: !!s.ldap.allowSelfSigned,
+      syncHours: syncHours(s.ldap.syncHours),
     },
     entra: {
       enabled: !!s.entra.enabled,
@@ -137,6 +146,7 @@ function saveSettings(input) {
       adminGroup: text(ldap.adminGroup),
       startTls: !!ldap.startTls,
       allowSelfSigned: !!ldap.allowSelfSigned,
+      syncHours: syncHours(ldap.syncHours),
     },
     entra: {
       enabled: !!entra.enabled,
@@ -338,6 +348,89 @@ async function ldapSearchPeople(query, limit = 10, override) {
   }
 }
 
+const normDn = (dn) => String(dn).replace(/\s*,\s*/g, ",").toLowerCase();
+
+// Everyone in a group, through nested groups too. Only Active Directory
+// understands this rule; other directories reject it, which leaves the
+// memberOf attribute (direct membership) to decide.
+async function nestedMembers(client, cfg, groupDn) {
+  try {
+    const { searchEntries } = await client.search(cfg.baseDn, {
+      scope: "sub",
+      filter: `(memberOf:${NESTED_MEMBER_RULE}:=${escapeFilter(groupDn)})`,
+      attributes: ["dn"],
+      paged: { pageSize: 500 },
+    });
+    return new Set(searchEntries.map((e) => normDn(e.dn)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Reads every user account under the search base, for syncing DocySign
+ * accounts. Needs the service account. Returns one entry per person with an
+ * email address: { email, name, active, admin }, where active is false for
+ * accounts that are disabled in the directory or outside the allowed group,
+ * and admin is undefined unless an admin group is set.
+ */
+async function ldapListPeople(override) {
+  const cfg = override || getSettings().ldap;
+  if (!cfg.bindDn) {
+    throw fail(400, "Syncing users needs the service account. Add it on the Sign-in tab and save.");
+  }
+  const client = await connect(cfg);
+  try {
+    try {
+      await client.bind(cfg.bindDn, cfg.bindPassword);
+    } catch (err) {
+      if (err instanceof InvalidCredentialsError) {
+        throw fail(502, "The directory rejected the service account. Check its name and password in Admin.");
+      }
+      throw unreachable(err);
+    }
+    let entries;
+    try {
+      ({ searchEntries: entries } = await client.search(cfg.baseDn, {
+        scope: "sub",
+        filter: "(&(|(objectClass=user)(objectClass=inetOrgPerson))(!(objectClass=computer)))",
+        attributes: ["mail", "userPrincipalName", "displayName", "cn", "userAccountControl", "memberOf"],
+        paged: { pageSize: 500 },
+      }));
+    } catch (err) {
+      throw fail(502, `The directory search failed: ${err.message}`);
+    }
+    const allowed = cfg.allowedGroup ? await nestedMembers(client, cfg, cfg.allowedGroup) : null;
+    const admins = cfg.adminGroup ? await nestedMembers(client, cfg, cfg.adminGroup) : null;
+    const member = (entry, groupDn, nested) =>
+      nested.has(normDn(entry.dn)) || list(entry.memberof).some((dn) => sameDn(dn, groupDn));
+
+    const people = new Map();
+    for (const raw of entries) {
+      const entry = { dn: raw.dn };
+      for (const [key, value] of Object.entries(raw)) entry[key.toLowerCase()] = value;
+      // The same address sign-in uses: mail first, then the UPN.
+      const email = [first(entry.mail), first(entry.userprincipalname)]
+        .map((v) => v.trim().toLowerCase())
+        .find((v) => EMAIL_RE.test(v));
+      if (!email) continue;
+      const disabled = (Number(first(entry.useraccountcontrol)) & 2) === 2;
+      const person = {
+        email,
+        name: first(entry.displayname) || first(entry.cn) || email,
+        active: !disabled && (!cfg.allowedGroup || member(entry, cfg.allowedGroup, allowed)),
+        admin: cfg.adminGroup ? member(entry, cfg.adminGroup, admins) : undefined,
+      };
+      // Two entries with one address: an enabled one wins.
+      const known = people.get(email);
+      if (!known || (!known.active && person.active)) people.set(email, person);
+    }
+    return [...people.values()];
+  } finally {
+    await client.unbind().catch(() => {});
+  }
+}
+
 // ---------------------------------------------------------------- Entra ID
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -496,6 +589,7 @@ module.exports = {
   entraReady,
   ldapAuthenticate,
   ldapSearchPeople,
+  ldapListPeople,
   entraStart,
   entraFinish,
   createHandoff,

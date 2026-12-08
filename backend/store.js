@@ -81,6 +81,10 @@ function publicUser(user) {
     // "local" accounts have a DocySign password; "ldap" and "entra" accounts
     // sign in through the company directory.
     authSource: user.authSource || "local",
+    // Set by a sync when the directory account is gone, disabled or outside
+    // the allowed group. A disabled account cannot sign in.
+    disabled: !!user.disabled,
+    lastLoginAt: user.lastLoginAt || null,
     hasSignature: !!(user.signature && String(user.signature).startsWith("data:image")),
     hasInitials: !!(user.initials && String(user.initials).startsWith("data:image")),
   };
@@ -158,6 +162,10 @@ function upsertDirectoryUser({ email, name, source, admin }) {
     if (name) user.name = String(name).trim().slice(0, 200);
     if (!user.authSource || user.authSource === "local") user.linkedSource = source;
     else user.authSource = source;
+    // The directory has just accepted this person, so a sync that disabled
+    // them is out of date.
+    delete user.disabled;
+    delete user.disabledAt;
   }
   if (admin === true) user.role = "admin";
   if (admin === false && user.role === "admin") {
@@ -166,6 +174,110 @@ function upsertDirectoryUser({ email, name, source, admin }) {
   user.lastLoginAt = new Date().toISOString();
   write(data);
   return user;
+}
+
+/**
+ * Brings accounts in line with a full list of people from Active Directory
+ * ({ email, name, active, admin }). Creates accounts for active people who
+ * have none, updates names and, when admin is set, roles, and disables
+ * accounts that came from Active Directory but are no longer active there.
+ * Accounts with a DocySign password, and Microsoft accounts, are left alone.
+ * Nothing is deleted: envelopes and signed PDFs stay with their owners.
+ */
+function syncDirectoryUsers(people) {
+  const data = read();
+  const now = new Date().toISOString();
+  const result = { created: 0, updated: 0, disabled: 0, enabled: 0, unchanged: 0, skipped: 0 };
+  const byEmail = new Map(people.map((p) => [String(p.email).trim().toLowerCase(), p]));
+  const enabledAdmins = () => data.users.filter((u) => u.role === "admin" && !u.disabled).length;
+
+  const disable = (user) => {
+    // Never lock everyone out: the last admin who can sign in stays.
+    if (user.role === "admin" && enabledAdmins() <= 1) return false;
+    user.disabled = true;
+    user.disabledAt = now;
+    data.sessions = data.sessions.filter((s) => s.userId !== user.id);
+    return true;
+  };
+
+  for (const [email, person] of byEmail) {
+    const user = data.users.find((u) => u.email === email);
+    if (!user) {
+      if (!person.active) continue;
+      const salt = crypto.randomBytes(16).toString("hex");
+      data.users.push({
+        id: crypto.randomUUID(),
+        name: String(person.name || email).trim().slice(0, 200),
+        email,
+        salt,
+        // A random password nobody knows: this account only signs in through the directory.
+        passwordHash: hashPassword(crypto.randomBytes(32).toString("hex"), salt),
+        role: person.admin === true ? "admin" : "user",
+        authSource: "ldap",
+        createdAt: now,
+        syncedAt: now,
+      });
+      result.created++;
+      continue;
+    }
+    if (user.authSource !== "ldap") {
+      result.skipped++;
+      continue;
+    }
+    let changed = false;
+    const name = String(person.name || "").trim().slice(0, 200);
+    if (name && name !== user.name) {
+      user.name = name;
+      changed = true;
+    }
+    if (person.active && user.role !== "admin" && person.admin === true) {
+      user.role = "admin";
+      changed = true;
+    } else if (person.admin === false && user.role === "admin" && enabledAdmins() > 1) {
+      user.role = "user";
+      changed = true;
+    }
+    if (person.active && user.disabled) {
+      delete user.disabled;
+      delete user.disabledAt;
+      result.enabled++;
+    } else if (!person.active && !user.disabled && disable(user)) {
+      result.disabled++;
+    } else if (changed) {
+      result.updated++;
+    } else {
+      result.unchanged++;
+    }
+    user.syncedAt = now;
+  }
+
+  // Accounts from Active Directory that are no longer there at all.
+  for (const user of data.users) {
+    if (user.authSource !== "ldap" || byEmail.has(user.email) || user.disabled) continue;
+    if (disable(user)) result.disabled++;
+  }
+
+  data.directorySync = { at: now, ok: true, found: people.length, ...result };
+  write(data);
+  return data.directorySync;
+}
+
+function getDirectorySync() {
+  return read().directorySync || null;
+}
+
+// Records a sync that failed, keeping the time of the last one that worked.
+function saveDirectorySyncError(message) {
+  const data = read();
+  const prev = data.directorySync || {};
+  data.directorySync = {
+    at: new Date().toISOString(),
+    ok: false,
+    error: String(message || "Sync failed"),
+    lastSuccessAt: prev.ok ? prev.at : prev.lastSuccessAt || null,
+  };
+  write(data);
+  return data.directorySync;
 }
 
 function getAuthSettings() {
@@ -527,6 +639,9 @@ module.exports = {
   deleteUserSessions,
   countUsers,
   upsertDirectoryUser,
+  syncDirectoryUsers,
+  getDirectorySync,
+  saveDirectorySyncError,
   getAuthSettings,
   saveAuthSettings,
   listEnvelopes,

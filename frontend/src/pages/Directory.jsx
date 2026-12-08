@@ -14,6 +14,7 @@ const EMPTY = {
     adminGroup: "",
     startTls: false,
     allowSelfSigned: false,
+    syncHours: 0,
   },
   entra: { enabled: false, tenantId: "", clientId: "", clientSecret: "", allowedGroup: "", adminGroup: "" },
 };
@@ -29,8 +30,12 @@ export default function Directory() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [testError, setTestError] = useState("");
+  const [sync, setSync] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState("");
 
   function load(data) {
+    setSync(data.sync || null);
     setForm({
       localSignup: data.localSignup !== false,
       ldap: { ...EMPTY.ldap, ...data.ldap, bindPassword: "" },
@@ -81,6 +86,22 @@ export default function Directory() {
     }
   }
 
+  async function runSync() {
+    setSyncing(true);
+    setSyncError("");
+    try {
+      setSync(await api.syncDirectory());
+    } catch (err) {
+      setSyncError(err.message);
+      // The failure is recorded on the server too; show it with its time.
+      api.authSettings().then((data) => setSync(data.sync || null)).catch(() => {});
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const when = (iso) => (iso ? new Date(iso).toLocaleString() : "");
+  const canSync = status.ldapReady && status.hasBind;
   const redirectUri = `${window.location.origin}/api/auth/entra/callback`;
   const badge = (ready, on) => (
     <span className={`badge ${ready ? "badge-completed" : "badge-draft"}`}>
@@ -92,7 +113,8 @@ export default function Directory() {
     <>
     <form onSubmit={save}>
       <p className="meta" style={{ marginBottom: 16 }}>
-        Let people sign in with their company account. An account is created for them the first time they sign in.
+        Let people sign in with their company account. An account is created for them the first time they sign in,
+        or for everyone at once when you sync from Active Directory.
         People who receive a signing link still sign without an account.
       </p>
 
@@ -223,6 +245,21 @@ export default function Directory() {
         <p className="hint" style={{ marginTop: 6 }}>
           Leave blank to match the username, name@domain or email. {"{{username}}"} is replaced with what the person typed.
         </p>
+
+        <label className="label" htmlFor="ldap-sync" style={{ marginTop: 12 }}>Sync users automatically</label>
+        <select
+          id="ldap-sync"
+          className="input"
+          value={form.ldap.syncHours}
+          onChange={(e) => setLdap("syncHours", Number(e.target.value))}
+        >
+          <option value={0}>Off — only when I click Sync now</option>
+          <option value={1}>Every hour</option>
+          <option value={6}>Every 6 hours</option>
+          <option value={12}>Every 12 hours</option>
+          <option value={24}>Once a day</option>
+        </select>
+        <p className="hint" style={{ marginTop: 6 }}>Needs the service account.</p>
       </div>
 
       <div className="card settings-card" style={{ marginTop: 16 }}>
@@ -307,6 +344,42 @@ export default function Directory() {
         {busy ? "Saving…" : "Save sign-in settings"}
       </button>
     </form>
+
+      <div className="card settings-card" style={{ marginTop: 24 }}>
+        <h3 className="serif" style={{ marginTop: 0 }}>Sync users from Active Directory</h3>
+        <p className="meta">
+          Adds an account for every enabled user with an email address (only members of the allowed group, if one is
+          set) and updates names and admin roles. Accounts whose directory user is disabled, deleted or no longer in
+          the allowed group are disabled here; their documents are kept, and signing in through the directory again
+          turns them back on. Accounts with a DocySign password are never changed.
+        </p>
+        {!canSync && (
+          <p className="hint">Save the directory server, search base and service account above to sync.</p>
+        )}
+        {sync && sync.ok && (
+          <div className="ok" role="status">
+            Last sync {when(sync.at)}: {sync.found} found in the directory, {sync.created} added, {sync.updated} updated,{" "}
+            {sync.disabled} disabled, {sync.enabled} enabled again, {sync.unchanged} unchanged
+            {sync.skipped ? `, ${sync.skipped} skipped (DocySign or Microsoft accounts)` : ""}.
+          </div>
+        )}
+        {sync && !sync.ok && !syncError && (
+          <div className="error" role="alert">
+            Last sync failed {when(sync.at)}: {sync.error}
+            {sync.lastSuccessAt ? ` Last successful sync: ${when(sync.lastSuccessAt)}.` : ""}
+          </div>
+        )}
+        {syncError && <div className="error" role="alert">{syncError}</div>}
+        <button
+          type="button"
+          className="btn btn-ghost"
+          style={{ marginTop: 16 }}
+          disabled={syncing || !canSync}
+          onClick={runSync}
+        >
+          {syncing ? "Syncing…" : "Sync now"}
+        </button>
+      </div>
 
       <div className="card settings-card" style={{ marginTop: 24 }}>
         <h3 className="serif" style={{ marginTop: 0 }}>Test Active Directory</h3>

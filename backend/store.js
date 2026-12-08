@@ -298,6 +298,34 @@ function saveDirectorySyncError(message) {
   return data.directorySync;
 }
 
+// Site-wide options set in Admin, such as the public address used in links.
+function getSiteSettings() {
+  return read().site || {};
+}
+
+function saveSiteSettings(patch) {
+  const data = read();
+  const next = { ...(data.site || {}), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === "" || next[key] == null) delete next[key];
+  if (Object.keys(next).length) data.site = next;
+  else delete data.site;
+  write(data);
+  return data.site || {};
+}
+
+// HTTPS certificate options (the files themselves are kept on disk).
+function getCertificateSettings() {
+  return read().certificate || null;
+}
+
+function saveCertificateSettings(settings) {
+  const data = read();
+  if (settings) data.certificate = settings;
+  else delete data.certificate;
+  write(data);
+  return data.certificate || null;
+}
+
 function getAuthSettings() {
   return read().auth || null;
 }
@@ -708,6 +736,10 @@ module.exports = {
   saveDirectorySyncError,
   getAuthSettings,
   saveAuthSettings,
+  getCertificateSettings,
+  saveCertificateSettings,
+  getSiteSettings,
+  saveSiteSettings,
   listEnvelopes,
   getEnvelope,
   getByToken,

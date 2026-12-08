@@ -3,6 +3,8 @@ import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import Settings from "./Settings.jsx";
 import Directory from "./Directory.jsx";
+import Certificate from "./Certificate.jsx";
+import SiteAddress from "./SiteAddress.jsx";
 
 function badgeClass(status) {
   if (status === "completed") return "badge badge-completed";
@@ -131,6 +133,7 @@ export default function Admin() {
           ["envelopes", "Envelopes"],
           ["mail", "Mail settings"],
           ["signin", "Sign-in"],
+          ["certificate", "Site & HTTPS"],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -311,6 +314,13 @@ export default function Admin() {
       )}
 
       {tab === "signin" && <Directory />}
+
+      {tab === "certificate" && (
+        <>
+          <SiteAddress />
+          <Certificate />
+        </>
+      )}
 
       {tab === "mail" && (
         <>

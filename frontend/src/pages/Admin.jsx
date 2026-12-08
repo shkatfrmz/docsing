@@ -234,6 +234,11 @@ export default function Admin() {
                     <td>{u.email}</td>
                     <td>
                       {SIGN_IN_SOURCE[u.authSource] || "DocySign"}
+                      {u.lastSignInSource && u.lastSignInSource !== u.authSource && (
+                        <span className="meta" title="How they signed in most recently">
+                          {" "}· last with {SIGN_IN_SOURCE[u.lastSignInSource] || u.lastSignInSource}
+                        </span>
+                      )}
                       {u.disabled && (
                         <>
                           {" "}

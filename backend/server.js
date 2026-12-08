@@ -525,7 +525,13 @@ app.get("/api/auth/entra/callback", wrap(async (req, res) => {
   }
   try {
     const result = await directory.entraFinish({ code: req.query.code, state: req.query.state });
-    const user = store.upsertDirectoryUser({ ...result.person, source: "entra" });
+    const settings = directory.getSettings();
+    const user = store.upsertDirectoryUser({
+      ...result.person,
+      source: "entra",
+      // While the Active Directory sync runs, it decides who has access.
+      adManaged: directory.ldapReady(settings) && !!settings.ldap.bindDn,
+    });
     const session = store.createSession(user.id);
     const query = new URLSearchParams({ code: directory.createHandoff(session.token) });
     if (result.next) query.set("next", result.next);

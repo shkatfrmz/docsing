@@ -771,10 +771,35 @@ app.get("/api/stats", auth, (req, res) => {
   });
 });
 
-// The address people use to reach DocySign, used in every emailed link.
+// The address people use to reach DocySign, used in every emailed link, and
+// the address in QR codes on signed PDFs (blank: the same as the site's).
 function siteView() {
-  const saved = cleanOrigin(store.getSiteSettings().appUrl);
-  return { appUrl: saved, envAppUrl: ENV_APP_URL, effective: saved || ENV_APP_URL };
+  const site = store.getSiteSettings();
+  const saved = cleanOrigin(site.appUrl);
+  const verifyUrl = cleanOrigin(site.verifyUrl);
+  return {
+    appUrl: saved,
+    envAppUrl: ENV_APP_URL,
+    effective: saved || ENV_APP_URL,
+    verifyUrl,
+    verifyEffective: verifyUrl || saved || ENV_APP_URL,
+  };
+}
+
+// Reads an address typed in Admin: "" clears it, null means it isn't valid.
+function addressFrom(value) {
+  let raw = String(value || "").trim();
+  if (!raw) return "";
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
+  const origin = cleanOrigin(raw);
+  if (!origin || new URL(raw).pathname.replace(/\/+$/, "")) return null;
+  return origin;
+}
+
+// Where QR codes and verification emails point: the public verification
+// address if one is set, otherwise the site's own address.
+function verifyOrigin(req, env) {
+  return cleanOrigin(store.getSiteSettings().verifyUrl) || appOrigin(req, env);
 }
 
 app.get("/api/settings/site", auth, requireAdmin, (_req, res) => {
@@ -782,16 +807,17 @@ app.get("/api/settings/site", auth, requireAdmin, (_req, res) => {
 });
 
 app.put("/api/settings/site", auth, requireAdmin, (req, res) => {
-  let raw = String((req.body && req.body.appUrl) || "").trim();
-  if (raw && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
-  const origin = cleanOrigin(raw);
-  if (raw && !origin) {
-    return res.status(400).json({ error: "Enter a web address such as https://docysign.example.com" });
+  const body = req.body || {};
+  const patch = {};
+  for (const key of ["appUrl", "verifyUrl"]) {
+    if (body[key] === undefined) continue;
+    const origin = addressFrom(body[key]);
+    if (origin === null) {
+      return res.status(400).json({ error: "Enter only the address, without a path, for example https://docysign.example.com" });
+    }
+    patch[key] = origin;
   }
-  if (origin && new URL(raw).pathname.replace(/\/+$/, "")) {
-    return res.status(400).json({ error: "Enter only the address, without a path, for example https://docysign.example.com" });
-  }
-  store.saveSiteSettings({ appUrl: origin });
+  store.saveSiteSettings(patch);
   savedAppUrl = undefined;
   res.json(siteView());
 });
@@ -1653,7 +1679,7 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     addAudit(envelope, "DocySign", "All parties signed. Signed PDF ready.");
     // Every page of the signed PDF carries a QR code to check it with.
     const code = verification.newCode();
-    const verifyUrl = `${appOrigin(req, envelope)}/verify/${code}`;
+    const verifyUrl = `${verifyOrigin(req, envelope)}/verify/${code}`;
     try {
       const signedPath = path.join(UPLOADS, envelope.signedFile);
       await stampEnvelope(envelope, path.join(UPLOADS, envelope.file), signedPath, { url: verifyUrl, code });
@@ -1688,6 +1714,7 @@ verification.register(app, {
   wrap,
   addAudit,
   appOrigin,
+  verifyOrigin,
   activeSmtp,
   uploadsDir: UPLOADS,
   httpError,

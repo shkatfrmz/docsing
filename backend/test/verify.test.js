@@ -73,8 +73,11 @@ async function newUser(name) {
   const email = `person${counter}@example.com`;
   const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret1" } });
   assert.equal(res.status, 201);
-  return { token: res.data.token, email, name };
+  const user = { token: res.data.token, email, name };
+  if (!admin) admin = user; // the first account is the admin
+  return user;
 }
+let admin = null;
 
 // A one-signer document, sent and signed by its owner.
 async function completed(owner, extra = {}) {
@@ -227,4 +230,31 @@ test("the sender can stop sharing copies at any time", async () => {
   const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Someone Else", email: "x@y.example" } });
   assert.equal(asked.status, 403);
   assert.equal((await call("PUT", `/api/envelopes/${env.id}/verification`, { token: owner.token, body: { copies: "maybe" } })).status, 400);
+});
+
+test("QR codes and copy links use the public verification address when one is set", async () => {
+  const owner = await newUser("Public Owner");
+  const notAdmin = await call("PUT", "/api/settings/site", { token: owner.token, body: { verifyUrl: "https://x.example.com" } });
+  assert.equal(notAdmin.status, 403);
+
+  const bad = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "https://docysign.mydomain.com/verify" } });
+  assert.equal(bad.status, 400, "only the address, without a path");
+
+  const set = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "docysign.mydomain.com" } });
+  assert.equal(set.status, 200);
+  assert.equal(set.data.verifyUrl, "https://docysign.mydomain.com");
+  assert.equal(set.data.appUrl, "", "the site address is left alone");
+
+  const env = await completed(owner, { verifyCopies: "auto" });
+  const info = await call("GET", `/api/envelopes/${env.id}/verification`, { token: owner.token });
+  assert.equal(info.data.url, `https://docysign.mydomain.com/verify/${env.verifyCode}`);
+
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Outside Person", email: "out@side.example" } });
+  const ok = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, {
+    body: { code: lastCodeFor("out@side.example") },
+  });
+  assert.ok(ok.data.download.startsWith("https://docysign.mydomain.com/api/verify/download/"), ok.data.download);
+
+  const cleared = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "" } });
+  assert.equal(cleared.data.verifyUrl, "");
 });

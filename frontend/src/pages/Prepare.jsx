@@ -90,8 +90,10 @@ export default function Prepare() {
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
       setVerifyCopies(data.verifyCopies || "manual");
       setCurrentSignerId(list[0].id);
-      // Recipients already filled in: go straight to placing fields.
-      setStep(list.every((s) => s.name && s.email) ? 2 : 1);
+      // A new document starts with recipients. A draft that already has
+      // fields placed picks up where it was left, on the fields.
+      const resuming = (data.fields || []).length > 0 && list.every((s) => s.name && s.email);
+      setStep(resuming ? 2 : 1);
       savedPayload.current = "";
     }).catch((e) => setError(e.message));
     api.contacts().then(setContacts).catch(() => {});
@@ -433,21 +435,6 @@ export default function Prepare() {
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
             />
-            <fieldset className="copies-fieldset" style={{ marginTop: 16 }}>
-              <legend className="label">Verified copies</legend>
-              <div className="hint" style={{ marginTop: 0 }}>
-                The signed PDF carries a QR code. Anyone who scans it can see who signed and check their copy. When
-                they ask for a copy of the signed document:
-              </div>
-              <div className="copies-choice">
-                {COPY_CHOICES.map((c) => (
-                  <label key={c.id} className="check-label">
-                    <input type="radio" name="verify-copies" value={c.id} checked={verifyCopies === c.id} onChange={() => setVerifyCopies(c.id)} />
-                    <span><strong>{c.label}</strong> <span className="meta">{c.hint}</span></span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
           </section>
         </div>
       )}
@@ -510,6 +497,25 @@ export default function Prepare() {
                   ? `Click the page to place a ${fieldLabel(placing.type).toLowerCase()} field for ${firstName(currentSigner)}. Esc cancels.`
                   : "Drag a field onto the page, or click one and then click the page."}
               </p>
+            </section>
+
+            <section>
+              <h2 className="sign-side-title" id="copies-title">Verification</h2>
+              <p className="hint" style={{ margin: "0 0 8px" }}>
+                The signed PDF gets a QR code. Anyone who scans it sees who signed and can check their copy. When they
+                ask for a copy of the signed document:
+              </p>
+              <div className="copies-choice" role="radiogroup" aria-labelledby="copies-title">
+                {COPY_CHOICES.map((c) => (
+                  <label key={c.id} className="check-label">
+                    <input type="radio" name="verify-copies" value={c.id} checked={verifyCopies === c.id} onChange={() => setVerifyCopies(c.id)} />
+                    <span>
+                      <strong>{c.short}</strong>
+                      <span className="meta" style={{ display: "block" }}>{c.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
             </section>
 
             {activeField && (
@@ -600,7 +606,7 @@ export default function Prepare() {
               <dt>Message</dt><dd>{message || "No message"}</dd>
               <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
               <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
-              <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).label}</dd>
+              <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).short}</dd>
             </dl>
           </section>
 

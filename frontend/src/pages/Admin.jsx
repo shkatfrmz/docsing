@@ -4,7 +4,7 @@ import { useAuth } from "../auth.jsx";
 import Settings from "./Settings.jsx";
 import Directory from "./Directory.jsx";
 import Certificate from "./Certificate.jsx";
-import SiteAddress from "./SiteAddress.jsx";
+import SiteAddress, { VerifyAddress } from "./SiteAddress.jsx";
 
 function badgeClass(status) {
   if (status === "completed") return "badge badge-completed";
@@ -323,6 +323,7 @@ export default function Admin() {
       {tab === "certificate" && (
         <>
           <SiteAddress />
+          <VerifyAddress />
           <Certificate />
         </>
       )}

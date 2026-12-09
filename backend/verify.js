@@ -96,7 +96,7 @@ function signedVia(user, signer) {
 }
 
 function register(app, deps) {
-  const { store, smtp, auth, wrap, addAudit, appOrigin, activeSmtp, uploadsDir, httpError } = deps;
+  const { store, smtp, auth, wrap, addAudit, appOrigin, verifyOrigin, activeSmtp, uploadsDir, httpError } = deps;
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   const lookups = limiter(60, 10 * 60 * 1000);
   const asks = limiter(5, 60 * 60 * 1000);
@@ -108,7 +108,7 @@ function register(app, deps) {
   }
 
   function verifyUrl(req, env, code) {
-    return `${appOrigin(req, env)}/verify/${code}`;
+    return `${verifyOrigin(req, env)}/verify/${code}`;
   }
 
   function limited(check, req, res) {
@@ -181,8 +181,7 @@ function register(app, deps) {
     });
     if (!done || !done.result) return null;
     const { env, request } = done;
-    const origin = appOrigin(req, env);
-    const link = `${origin}/api/verify/download/${token}`;
+    const link = `${verifyOrigin(req, env)}/api/verify/download/${token}`;
     const page = verifyUrl(req, env, env.verify.code);
     const file = signedFilePath(env);
     const html = smtp.wrapHtml({

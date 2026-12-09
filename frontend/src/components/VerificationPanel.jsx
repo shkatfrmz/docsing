@@ -90,7 +90,7 @@ export default function VerificationPanel({ env, isOwner, onChanged }) {
               onChange={(e) => setCopies(e.target.value)}
             >
               {COPY_CHOICES.map((c) => (
-                <option key={c.id} value={c.id}>{c.label}</option>
+                <option key={c.id} value={c.id}>{c.short}</option>
               ))}
             </select>
 

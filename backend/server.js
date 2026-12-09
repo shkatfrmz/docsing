@@ -5,7 +5,8 @@ const path = require("path");
 const fs = require("fs");
 const { randomUUID: uuid } = require("crypto");
 const store = require("./store");
-const { stampEnvelope, createSampleContract, inspectPdf } = require("./pdf");
+const { stampEnvelope, createSampleContract, inspectPdf, sha256 } = require("./pdf");
+const verification = require("./verify");
 const { requestEmail, completedEmail, reminderEmail, declinedEmail, voidedEmail, ccEmail } = require("./mail");
 const smtp = require("./smtp");
 const directory = require("./directory");
@@ -167,6 +168,8 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
     lastRemindedAt: env.lastRemindedAt || null,
     signingOrder: !!env.signingOrder,
     currentSignerId: turn ? turn.id : null,
+    verifyCopies: verification.copyMode(env.verifyCopies),
+    verifyCode: env.verify ? env.verify.code : null,
     cc: (env.cc || []).map((c) => ({
       id: c.id,
       name: c.name,
@@ -197,6 +200,13 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
 function readToken(req) {
   const header = req.headers.authorization || "";
   return header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+}
+
+// The signed-in person on a route that does not require signing in.
+function signedInUser(req) {
+  const session = store.getSession(readToken(req));
+  const user = session && store.getUser(session.userId);
+  return user && !user.disabled ? user : null;
 }
 
 function auth(req, res, next) {
@@ -1190,10 +1200,11 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
   if (env.status !== "draft") {
     return res.status(400).json({ error: "Only draft envelopes can be edited" });
   }
-  const { title, message, signers, fields, signingOrder, expiresAt, cc } = req.body || {};
+  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies } = req.body || {};
   if (typeof title === "string") env.title = title.trim().slice(0, 200) || env.title;
   if (typeof message === "string") env.message = message.slice(0, 5000);
   if (typeof signingOrder === "boolean") env.signingOrder = signingOrder;
+  if (verification.COPY_MODES.includes(verifyCopies)) env.verifyCopies = verifyCopies;
   if (expiresAt === null || expiresAt === "") env.expiresAt = null;
   else if (typeof expiresAt === "string") {
     const d = parseExpiry(expiresAt);
@@ -1280,6 +1291,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     status: "draft",
     message: env.message || "",
     signingOrder: !!env.signingOrder,
+    verifyCopies: verification.copyMode(env.verifyCopies),
     expiresAt: null,
     cc: (env.cc || []).map((c) => ({ ...c, id: uuid() })),
     signers: env.signers.map((s, i) => ({
@@ -1624,6 +1636,9 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
   signer.signedAt = new Date().toISOString();
   signer.signedIp = client.ip;
   signer.signedUserAgent = client.userAgent;
+  // Signed while signed in as themselves (company, Microsoft or DocySign
+  // account), or with the emailed link only. Shown on the verification page.
+  signer.signedVia = verification.signedVia(signedInUser(req), signer);
   addAudit(
     envelope,
     signer.name,
@@ -1636,12 +1651,13 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     envelope.completedAt = new Date().toISOString();
     envelope.signedFile = `${envelope.id}-signed.pdf`;
     addAudit(envelope, "DocySign", "All parties signed. Signed PDF ready.");
+    // Every page of the signed PDF carries a QR code to check it with.
+    const code = verification.newCode();
+    const verifyUrl = `${appOrigin(req, envelope)}/verify/${code}`;
     try {
-      await stampEnvelope(
-        envelope,
-        path.join(UPLOADS, envelope.file),
-        path.join(UPLOADS, envelope.signedFile)
-      );
+      const signedPath = path.join(UPLOADS, envelope.signedFile);
+      await stampEnvelope(envelope, path.join(UPLOADS, envelope.file), signedPath, { url: verifyUrl, code });
+      envelope.verify = { code, createdAt: new Date().toISOString(), hash: sha256(fs.readFileSync(signedPath)), requests: [] };
     } catch (err) {
       // Nothing has been saved yet, so the envelope is still waiting on this
       // signer and they can try again.
@@ -1664,6 +1680,18 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     signerStatus: "signed",
   });
 }));
+
+verification.register(app, {
+  store,
+  smtp,
+  auth,
+  wrap,
+  addAudit,
+  appOrigin,
+  activeSmtp,
+  uploadsDir: UPLOADS,
+  httpError,
+});
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });

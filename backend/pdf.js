@@ -2,6 +2,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { PDFDocument, rgb, StandardFonts, degrees } = require("pdf-lib");
 const fontkit = require("@pdf-lib/fontkit");
+const QRCode = require("qrcode");
 
 function hexToRgb(hex) {
   const h = hex.replace("#", "");
@@ -222,7 +223,66 @@ function certificatePageEnabled() {
   return /^(1|true|yes|on)$/i.test(String(process.env.DOCYSIGN_CERTIFICATE_PAGE || "").trim());
 }
 
-async function stampEnvelope(envelope, originalPath, outputPath) {
+/**
+ * The verification seal: a QR code in the bottom-right corner of a page,
+ * with the address and code to check the document at. Drawn upright on the
+ * page as people see it, whatever its rotation.
+ */
+const SEAL_QR = 46;
+const SEAL_MARGIN = 8;
+async function drawVerificationSeal(page, kit, qr, { code, host }) {
+  const geo = pageGeometry(page);
+  const angle = degrees(geo.angle);
+  const line1 = "Electronically signed with DocySign";
+  const line2 = `Verify: ${host}/verify  ·  ${code}`;
+  const w1 = await kit.measure(line1, "bold", 6.5);
+  const w2 = await kit.measure(line2, "regular", 6);
+  const qrX = geo.width - SEAL_MARGIN - SEAL_QR;
+  const qrY = SEAL_MARGIN;
+  const textRight = qrX - 6;
+  const boxLeft = textRight - Math.max(w1, w2) - 4;
+  // A white backing keeps the seal readable on any page.
+  page.drawRectangle({
+    ...geo.toPage(boxLeft, qrY - 2),
+    width: geo.width - SEAL_MARGIN + 2 - boxLeft,
+    height: SEAL_QR + 4,
+    color: rgb(1, 1, 1),
+    opacity: 0.92,
+    rotate: angle,
+  });
+
+  const n = qr.modules.size;
+  const m = SEAL_QR / (n + 2); // one module of quiet zone on each side
+  for (let r = 0; r < n; r += 1) {
+    let c = 0;
+    while (c < n) {
+      if (!qr.modules.get(r, c)) {
+        c += 1;
+        continue;
+      }
+      let end = c;
+      while (end < n && qr.modules.get(r, end)) end += 1;
+      // Rows run top to bottom in the code, bottom to top on the page. A hair
+      // of overlap keeps seams from showing between modules.
+      page.drawRectangle({
+        ...geo.toPage(qrX + (c + 1) * m, qrY + (n - r) * m),
+        width: (end - c) * m + 0.05,
+        height: m + 0.05,
+        color: NAVY,
+        rotate: angle,
+      });
+      c = end;
+    }
+  }
+  await kit.draw(page, line1, { x: textRight - w1, y: qrY + SEAL_QR / 2 + 2, size: 6.5, style: "bold", color: NAVY, toPage: geo.toPage, angle: geo.angle });
+  await kit.draw(page, line2, { x: textRight - w2, y: qrY + SEAL_QR / 2 - 7, size: 6, color: MUTED, toPage: geo.toPage, angle: geo.angle });
+}
+
+/**
+ * Fills in the signed fields and writes the final PDF. With `verify`
+ * ({ url, code }), every page also gets the verification seal.
+ */
+async function stampEnvelope(envelope, originalPath, outputPath, verify) {
   const bytes = fs.readFileSync(originalPath);
   const pdf = await PDFDocument.load(bytes);
   const pages = pdf.getPages();
@@ -297,7 +357,13 @@ async function stampEnvelope(envelope, originalPath, outputPath) {
 
   // The certificate page is off unless DOCYSIGN_CERTIFICATE_PAGE=true. The
   // audit trail is always kept on the envelope in DocySign.
-  if (certificatePageEnabled()) await drawCertificate(pdf, kit, envelope, sha256(bytes));
+  if (certificatePageEnabled()) await drawCertificate(pdf, kit, envelope, sha256(bytes), verify);
+
+  if (verify && verify.url && verify.code) {
+    const qr = QRCode.create(verify.url, { errorCorrectionLevel: "L" });
+    const host = new URL(verify.url).host;
+    for (const page of pdf.getPages()) await drawVerificationSeal(page, kit, qr, { code: verify.code, host });
+  }
 
   const out = await pdf.save();
   const tmp = `${outputPath}.tmp`;
@@ -305,7 +371,7 @@ async function stampEnvelope(envelope, originalPath, outputPath) {
   fs.renameSync(tmp, outputPath);
 }
 
-async function drawCertificate(pdf, kit, envelope, originalHash) {
+async function drawCertificate(pdf, kit, envelope, originalHash, verify) {
   const W = 612;
   const H = 792;
   const LEFT = 48;
@@ -365,6 +431,10 @@ async function drawCertificate(pdf, kit, envelope, originalHash) {
   await line(`File: ${envelope.fileName || "document.pdf"}`, { size: 9, color: MUTED });
   await line(`Completed: ${new Date(envelope.completedAt || Date.now()).toUTCString()}`, { size: 9, color: MUTED });
   await line(`Original document SHA-256: ${originalHash}`, { size: 8, color: MUTED });
+  if (verify && verify.code) {
+    await line(`Verification code: ${verify.code}`, { size: 9, style: "bold", gap: 4 });
+    await line(`Check this document at ${verify.url}`, { size: 9, color: MUTED });
+  }
 
   await heading("Signers");
   const ordered = [...(envelope.signers || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -464,4 +534,4 @@ async function createSampleContract() {
   return Buffer.from(await pdf.save());
 }
 
-module.exports = { stampEnvelope, createSampleContract, inspectPdf };
+module.exports = { stampEnvelope, createSampleContract, inspectPdf, sha256 };

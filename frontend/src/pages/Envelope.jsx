@@ -4,6 +4,7 @@ import { api, downloadEnvelope } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import MenuButton from "../components/MenuButton.jsx";
+import VerificationPanel from "../components/VerificationPanel.jsx";
 import { StatusPill, envelopeStatus, initialsOf, recipientStatus, shortDate } from "../lib/status.jsx";
 import { fieldLabel } from "../lib/fields.js";
 import { foldersChanged } from "../lib/folders.js";
@@ -257,6 +258,10 @@ export default function Envelope() {
               </div>
             )}
           </section>
+
+          {env.verifyCode && (
+            <VerificationPanel env={env} isOwner={isOwner} onChanged={() => api.get(id).then(setEnv).catch(() => {})} />
+          )}
 
           <section className="panel">
             <h2 className="panel-title">Activity</h2>

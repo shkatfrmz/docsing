@@ -6,6 +6,7 @@ import PdfViewer from "../components/PdfViewer.jsx";
 import MenuButton from "../components/MenuButton.jsx";
 import { StatusPill, envelopeStatus, initialsOf, recipientStatus, shortDate } from "../lib/status.jsx";
 import { fieldLabel } from "../lib/fields.js";
+import { foldersChanged } from "../lib/folders.js";
 
 const fullDate = (v) => (v ? new Date(v).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
 
@@ -95,6 +96,7 @@ export default function Envelope() {
     if (next) {
       setEnv((prev) => ({ ...next, ownerName: prev.ownerName }));
       setShowVoid(false);
+      foldersChanged();
     }
   }
 

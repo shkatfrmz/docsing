@@ -5,6 +5,7 @@ import { useAuth } from "../auth.jsx";
 import DownloadButton from "../components/DownloadButton.jsx";
 import Icon from "../components/Icon.jsx";
 import { StatusPill, envelopeStatus, shortDate } from "../lib/status.jsx";
+import { folderById } from "../lib/folders.js";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -36,6 +37,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const view = params.get("view") === "templates" ? "templates" : "envelopes";
+  const folder = view === "envelopes" ? folderById(params.get("folder")) : null;
   const fileRef = useRef(null);
   const [tab, setTab] = useState("sent");
   const [list, setList] = useState(null);
@@ -65,7 +67,9 @@ export default function Dashboard() {
     }
   }
 
-  useEffect(() => { refresh(); }, []);
+  // Fresh lists whenever another folder is opened, so they match the counts.
+  useEffect(() => { refresh(); }, [folder?.id]);
+  useEffect(() => { setQuery(""); }, [folder?.id]);
 
   async function run(action) {
     setBusy(true);
@@ -111,9 +115,63 @@ export default function Dashboard() {
     env.title.toLowerCase().includes(q) ||
     (env.fileName || "").toLowerCase().includes(q) ||
     env.signers.some((s) => (s.name || "").toLowerCase().includes(q) || (s.email || "").toLowerCase().includes(q));
-  const source = tab === "inbox" ? inbox : tab === "completed" ? library : all;
+  const CLOSED = ["declined", "voided", "expired"];
+  const closed = [...all, ...inbox.filter((env) => !all.some((m) => m.id === env.id))].filter((env) => CLOSED.includes(env.status));
+  const inFolder = {
+    action: toSign,
+    waiting,
+    drafts: all.filter((env) => env.status === "draft"),
+    completed: library,
+    closed,
+  };
+  const source = folder ? inFolder[folder.id] : tab === "inbox" ? inbox : tab === "completed" ? library : all;
   const rows = source.filter(match).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   const nothingYet = list !== null && !all.length && !inbox.length && !library.length;
+
+  const envelopeTable = (
+    <div className="table-wrap">
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Document</th>
+            <th scope="col">Recipients</th>
+            <th scope="col">Status</th>
+            <th scope="col">Progress</th>
+            <th scope="col">Updated</th>
+            <th scope="col"><span className="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((env) => {
+            const me = myPending(env, email);
+            const status = me ? { label: "Needs your signature", tone: "brand" } : envelopeStatus(env.status);
+            const href = env.status === "draft" ? `/prepare/${env.id}` : `/envelope/${env.id}`;
+            return (
+              <tr key={env.id}>
+                <td>
+                  <Link className="cell-link" to={href}>{env.title}</Link>
+                  <div className="cell-sub">{env.fileName}</div>
+                </td>
+                <td>{recipientsText(env)}</td>
+                <td><StatusPill {...status} /></td>
+                <td>{progressText(env)}</td>
+                <td className="cell-muted">{shortDate(env.updatedAt)}</td>
+                <td className="cell-actions">
+                  {me ? (
+                    <Link className="btn btn-primary btn-sm" to={`/sign/${me.token}`}>Sign</Link>
+                  ) : env.status === "completed" ? (
+                    <DownloadButton id={env.id} className="btn btn-ghost btn-sm">Download</DownloadButton>
+                  ) : (
+                    <Link className="btn btn-ghost btn-sm" to={href}>{env.status === "draft" ? "Edit" : "Open"}</Link>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 
   const picker = (
     <input ref={fileRef} type="file" accept="application/pdf" hidden onChange={(e) => handleFile(e.target.files[0])} />
@@ -182,7 +240,7 @@ export default function Dashboard() {
     >
       {picker}
       <div className="page-title">
-        <h1>Home</h1>
+        <h1>{folder ? folder.label : "Home"}</h1>
         <div className="page-actions">
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run(() => api.sample())}>Sample NDA</button>
           <button type="button" className="btn btn-ghost" onClick={() => setParams({ view: "templates" })}>Use a template</button>
@@ -195,7 +253,32 @@ export default function Dashboard() {
       {error && <div className="error" role="alert">{error}</div>}
       {over && <div className="drop-hint" aria-hidden="true">Drop the PDF to start a new envelope</div>}
 
-      {nothingYet ? (
+      {folder ? (
+        <section className="panel">
+          <div className="panel-toolbar">
+            <span className="meta">{list === null ? "" : `${source.length} ${source.length === 1 ? "document" : "documents"}`}</span>
+            <label className="sr-only" htmlFor="folder-search">Search {folder.label}</label>
+            <input
+              id="folder-search"
+              className="input input-search"
+              type="search"
+              placeholder="Search by title, file, name or email"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          {list === null ? (
+            <div className="panel-empty"><span>Loading…</span></div>
+          ) : !rows.length ? (
+            <div className="panel-empty">
+              <strong>{q ? "No matching documents" : folder.empty}</strong>
+              <span>{q ? "Try a different title, name or email." : folder.emptyHint}</span>
+            </div>
+          ) : (
+            envelopeTable
+          )}
+        </section>
+      ) : nothingYet ? (
         <section className="panel panel-start">
           <Icon name="upload" size={32} />
           <h2>Send your first document for signature</h2>
@@ -209,10 +292,10 @@ export default function Dashboard() {
       ) : (
         <>
           <div className="tiles">
-            <div className="tile"><span>Needs your signature</span><b className={toSign.length ? "tile-attention" : ""}>{toSign.length}</b></div>
-            <div className="tile"><span>Waiting for others</span><b>{waiting.length}</b></div>
+            <Link className="tile tile-link" to="/app?folder=action"><span>Needs your signature</span><b className={toSign.length ? "tile-attention" : ""}>{toSign.length}</b></Link>
+            <Link className="tile tile-link" to="/app?folder=waiting"><span>Waiting for others</span><b>{waiting.length}</b></Link>
             <div className="tile"><span>Expiring within 7 days</span><b>{expiring.length}</b></div>
-            <div className="tile"><span>Completed</span><b>{library.length}</b></div>
+            <Link className="tile tile-link" to="/app?folder=completed"><span>Completed</span><b>{library.length}</b></Link>
           </div>
 
           {toSign.length > 0 && (
@@ -278,48 +361,7 @@ export default function Dashboard() {
                 </span>
               </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Document</th>
-                      <th scope="col">Recipients</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">Progress</th>
-                      <th scope="col">Updated</th>
-                      <th scope="col"><span className="sr-only">Actions</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((env) => {
-                      const me = myPending(env, email);
-                      const status = me ? { label: "Needs your signature", tone: "brand" } : envelopeStatus(env.status);
-                      const href = env.status === "draft" ? `/prepare/${env.id}` : `/envelope/${env.id}`;
-                      return (
-                        <tr key={env.id}>
-                          <td>
-                            <Link className="cell-link" to={href}>{env.title}</Link>
-                            <div className="cell-sub">{env.fileName}</div>
-                          </td>
-                          <td>{recipientsText(env)}</td>
-                          <td><StatusPill {...status} /></td>
-                          <td>{progressText(env)}</td>
-                          <td className="cell-muted">{shortDate(env.updatedAt)}</td>
-                          <td className="cell-actions">
-                            {me ? (
-                              <Link className="btn btn-primary btn-sm" to={`/sign/${me.token}`}>Sign</Link>
-                            ) : env.status === "completed" ? (
-                              <DownloadButton id={env.id} className="btn btn-ghost btn-sm">Download</DownloadButton>
-                            ) : (
-                              <Link className="btn btn-ghost btn-sm" to={href}>{env.status === "draft" ? "Edit" : "Open"}</Link>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              envelopeTable
             )}
           </section>
         </>

@@ -145,6 +145,7 @@ export const api = {
   list: () => request("/api/envelopes"),
   inbox: () => request("/api/inbox"),
   library: () => request("/api/library"),
+  folders: () => request("/api/folders"),
   stats: () => request("/api/stats"),
   mail: () => request("/api/mail"),
   mailOne: (id) => request(`/api/mail/${id}`),

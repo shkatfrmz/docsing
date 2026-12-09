@@ -716,6 +716,30 @@ app.get("/api/library", auth, (req, res) => {
   })));
 });
 
+// Counts for the folders in the left menu. They follow the same rules as the
+// lists on Home, so a count always matches what the folder shows.
+app.get("/api/folders", auth, (req, res) => {
+  const email = req.user.email.toLowerCase();
+  const counts = { action: 0, waiting: 0, drafts: 0, completed: 0, closed: 0 };
+  for (const raw of store.listEnvelopes()) {
+    const e = expireIfNeeded(raw);
+    const mine = e.ownerId === req.user.id;
+    const signer = e.signers.some((s) => s.email.toLowerCase() === email);
+    const copied = (e.cc || []).some((c) => String(c.email || "").toLowerCase() === email);
+    if (mine && e.status === "draft") counts.drafts += 1;
+    if (mine && e.status === "sent") counts.waiting += 1;
+    if (e.status === "completed" && (mine || signer || copied)) counts.completed += 1;
+    if (["declined", "voided", "expired"].includes(e.status) && (mine || signer)) counts.closed += 1;
+    if (signer && e.status === "sent") {
+      // Only when it is this person's turn, exactly as the Sign button shows.
+      const me = publicEnvelope(e, { viewerEmail: email }).signers
+        .find((s) => s.email.toLowerCase() === email && s.token && s.status === "pending");
+      if (me) counts.action += 1;
+    }
+  }
+  res.json(counts);
+});
+
 app.get("/api/stats", auth, (req, res) => {
   const email = req.user.email;
   const all = store.listEnvelopes();

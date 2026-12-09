@@ -457,3 +457,46 @@ test("a damaged data file is reported, not replaced with an empty one", async ()
   }
   assert.equal((await call("GET", "/api/health")).status, 200);
 });
+
+test("menu folder counts follow drafts, turns, completion and declines", async () => {
+  const owner = await newUser("Folder Owner");
+  const other = await newUser("Folder Other");
+  const folders = async (u) => (await call("GET", "/api/folders", { token: u.token })).data;
+  const tokens = async (u, id) => (await call("GET", `/api/envelopes/${id}`, { token: u.token })).data.signers.map((s) => s.token);
+
+  assert.deepEqual(await folders(owner), { action: 0, waiting: 0, drafts: 0, completed: 0, closed: 0 });
+
+  // A draft only counts for its owner.
+  const ordered = await draft(owner, other, { signingOrder: true });
+  assert.equal((await folders(owner)).drafts, 1);
+  assert.equal((await folders(other)).drafts, 0);
+
+  // Sent in order: the owner signs first, so only the owner needs to act.
+  assert.equal((await send(owner, ordered.id)).status, 200);
+  assert.deepEqual(await folders(owner), { action: 1, waiting: 1, drafts: 0, completed: 0, closed: 0 });
+  assert.equal((await folders(other)).action, 0, "not their turn yet");
+
+  const [first, second] = await tokens(owner, ordered.id);
+  await call("POST", `/api/sign/${first}`, { body: { values: { f1: PNG } } });
+  assert.equal((await folders(owner)).action, 0);
+  assert.equal((await folders(other)).action, 1, "now it is their turn");
+
+  await call("POST", `/api/sign/${second}`, { body: { values: { f2: other.name } } });
+  for (const u of [owner, other]) {
+    const c = await folders(u);
+    assert.equal(c.completed, 1);
+    assert.equal(c.action, 0);
+  }
+  assert.equal((await folders(owner)).waiting, 0);
+
+  // Declined documents move to "Declined & expired" for everyone on them.
+  const declined = await draft(owner, other);
+  await send(owner, declined.id);
+  const [, theirs] = await tokens(owner, declined.id);
+  await call("POST", `/api/sign/${theirs}/decline`, { body: { reason: "No" } });
+  assert.equal((await folders(owner)).closed, 1);
+  assert.equal((await folders(other)).closed, 1);
+  assert.equal((await folders(owner)).waiting, 0);
+
+  assert.equal((await call("GET", "/api/folders")).status, 401);
+});

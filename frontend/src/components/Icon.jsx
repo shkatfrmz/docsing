@@ -11,6 +11,12 @@ const PATHS = {
   chevronLeft: <path d="M11 4 6 9l5 5" />,
   upload: <><path d="M9 12V3M5.5 6.5 9 3l3.5 3.5" /><path d="M3 12.5v2A1.5 1.5 0 0 0 4.5 16h9a1.5 1.5 0 0 0 1.5-1.5v-2" /></>,
   check: <path d="M4 9.5 7.5 13 14 5.5" />,
+  signature: <><path d="M11.5 2.5 14 5l-7.5 7.5H4V10z" /><path d="M2 15.5c2-1 3.5-1 5 0s3 1 4.5 0 2.5-1 4.5 0" /></>,
+  pen: <><path d="M11.5 2.5 14 5l-7.5 7.5H4V10z" /><path d="M9.5 4.5 12 7" /><path d="M3 15.5h12" /></>,
+  clock: <><circle cx="9" cy="9" r="7" /><path d="M9 5v4l2.5 2" /></>,
+  draft: <><path d="M10.5 2H4.5A1.5 1.5 0 0 0 3 3.5v11A1.5 1.5 0 0 0 4.5 16h9a1.5 1.5 0 0 0 1.5-1.5V6.5z" /><path d="M10.5 2v4.5H15M6 10h6M6 13h3.5" /></>,
+  done: <><circle cx="9" cy="9" r="7" /><path d="m5.8 9.2 2.2 2.2 4.2-4.6" /></>,
+  closed: <><circle cx="9" cy="9" r="7" /><path d="m4.1 13.9 9.8-9.8" /></>,
   info: <><circle cx="9" cy="9" r="7.5" /><path d="M9 8v4.5" /><circle cx="9" cy="5.5" r=".6" fill="currentColor" /></>,
 };
 

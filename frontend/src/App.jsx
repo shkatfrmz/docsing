@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "./auth.jsx";
-import { safeNext } from "./api.js";
+import { api, safeNext } from "./api.js";
+import { FOLDERS, FOLDERS_CHANGED } from "./lib/folders.js";
 import Logo from "./components/Logo.jsx";
 import Icon from "./components/Icon.jsx";
 import SignaturePrompt from "./components/SignaturePrompt.jsx";
@@ -70,7 +71,6 @@ function AccountMenu() {
             <strong>{user.name}</strong>
             <span>{user.email}</span>
           </div>
-          <Link role="menuitem" className="menu-item" to="/account" onClick={() => setOpen(false)}>Account and signature</Link>
           <button
             type="button"
             role="menuitem"
@@ -118,24 +118,78 @@ function Topbar() {
   );
 }
 
+// Folder counts for the menu: fetched on every page change, when a page says
+// the folders changed, when the tab comes back into view, and every minute.
+function useFolderCounts() {
+  const { pathname, search } = useLocation();
+  const [counts, setCounts] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => api.folders().then((c) => live && setCounts(c)).catch(() => {});
+    load();
+    const onVisible = () => document.visibilityState === "visible" && load();
+    window.addEventListener(FOLDERS_CHANGED, load);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = setInterval(load, 60000);
+    return () => {
+      live = false;
+      window.removeEventListener(FOLDERS_CHANGED, load);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(timer);
+    };
+  }, [pathname, search]);
+  return counts;
+}
+
 function SideNav() {
   const { pathname, search } = useLocation();
   const { user } = useAuth();
-  const templates = pathname === "/app" && search.includes("view=templates");
+  const counts = useFolderCounts();
+  const params = new URLSearchParams(search);
+  const onHome = pathname === "/app";
+  const templates = onHome && params.get("view") === "templates";
+  const folder = onHome ? params.get("folder") : null;
   const items = [
-    { to: "/app", label: "Home", icon: "home", active: (pathname === "/app" && !templates) || pathname.startsWith("/envelope/") || pathname.startsWith("/preview/") },
+    { to: "/app", label: "Home", icon: "home", active: (onHome && !templates && !folder) || pathname.startsWith("/envelope/") || pathname.startsWith("/preview/") },
+  ];
+  const tools = [
     { to: "/app?view=templates", label: "Templates", icon: "template", active: templates },
     { to: "/contacts", label: "Contacts", icon: "contacts", active: pathname === "/contacts" },
     { to: "/mail", label: "Mail", icon: "mail", active: pathname === "/mail" },
   ];
+  const link = (it) => (
+    <Link key={it.label} to={it.to} className={`side-link ${it.active ? "active" : ""}`} aria-current={it.active ? "page" : undefined}>
+      <Icon name={it.icon} />
+      {it.label}
+    </Link>
+  );
   return (
     <nav className="side-nav" aria-label="Main">
-      {items.map((it) => (
-        <Link key={it.label} to={it.to} className={`side-link ${it.active ? "active" : ""}`} aria-current={it.active ? "page" : undefined}>
-          <Icon name={it.icon} />
-          {it.label}
-        </Link>
-      ))}
+      {items.map(link)}
+      <div className="side-sep" />
+      <div className="side-heading" id="side-docs">Documents</div>
+      <div role="group" aria-labelledby="side-docs" style={{ display: "contents" }}>
+        {FOLDERS.map((f) => {
+          const active = folder === f.id;
+          const n = counts ? counts[f.id] || 0 : null;
+          const urgent = f.urgent && n > 0;
+          return (
+            <Link
+              key={f.id}
+              to={`/app?folder=${f.id}`}
+              className={`side-link ${active ? "active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              aria-label={n === null ? f.label : `${f.label}, ${n}`}
+            >
+              <Icon name={f.icon} />
+              {f.label}
+              {n > 0 && <span className={`side-count ${urgent ? "is-urgent" : ""}`} aria-hidden="true">{n > 99 ? "99+" : n}</span>}
+            </Link>
+          );
+        })}
+      </div>
+      <div className="side-sep" />
+      {tools.map(link)}
       {user.role === "admin" && (
         <>
           <div className="side-sep" />
@@ -145,6 +199,11 @@ function SideNav() {
           </Link>
         </>
       )}
+      <div className="side-sep" />
+      <Link to="/account" className={`side-link ${pathname === "/account" ? "active" : ""}`} aria-current={pathname === "/account" ? "page" : undefined}>
+        <Icon name="signature" />
+        Account &amp; signature
+      </Link>
     </nav>
   );
 }

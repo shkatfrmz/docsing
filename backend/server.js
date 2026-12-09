@@ -457,27 +457,35 @@ app.get("/api/auth/options", (_req, res) => {
   res.json(directory.publicOptions());
 });
 
-app.post("/api/auth/signup", (req, res) => {
-  try {
-    if (!directory.publicOptions().localSignup) {
-      return res.status(403).json({ error: "Sign-up is turned off. Sign in with your company account instead." });
-    }
-    const name = String(req.body.name || "").trim();
-    const email = String(req.body.email || "").trim();
-    const password = String(req.body.password || "");
-    if (name.length < 2 || name.length > 200) return res.status(400).json({ error: "Enter your full name" });
-    if (!EMAIL_RE.test(email) || email.length > 254) {
-      return res.status(400).json({ error: "Enter a valid email" });
-    }
-    if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
-    if (password.length > 1000) return res.status(400).json({ error: "Password is too long" });
-    const user = store.createUser({ name, email, password });
-    const session = store.createSession(user.id);
-    res.status(201).json({ token: session.token, user: store.publicUser(user) });
-  } catch (err) {
-    res.status(err.status || 500).json({ error: err.message });
+app.post("/api/auth/signup", wrap(async (req, res) => {
+  if (!directory.publicOptions().localSignup) {
+    return res.status(403).json({ error: "Sign-up is turned off. Sign in with your company account instead." });
   }
-});
+  const name = String(req.body.name || "").trim();
+  const email = String(req.body.email || "").trim();
+  const password = String(req.body.password || "");
+  if (name.length < 2 || name.length > 200) return res.status(400).json({ error: "Enter your full name" });
+  if (!EMAIL_RE.test(email) || email.length > 254) {
+    return res.status(400).json({ error: "Enter a valid email" });
+  }
+  if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+  if (password.length > 1000) return res.status(400).json({ error: "Password is too long" });
+  if (store.getUserByEmail(email)) {
+    return res.status(400).json({ error: "An account with this email already exists. Sign in instead." });
+  }
+  // Staff already have a company account: a second, password-only one would
+  // not follow Active Directory.
+  if (await directory.ldapHasEmail(email)) {
+    return res.status(409).json({
+      error: "This email belongs to a company account. Sign in with your company username and password instead.",
+      company: true,
+    });
+  }
+  // An optional signature drawn while signing up, saved for reuse.
+  const user = store.createUser({ name, email, password, signature: req.body.signature });
+  const session = store.createSession(user.id);
+  res.status(201).json({ token: session.token, user: store.publicUser(user) });
+}));
 
 app.post("/api/auth/login", wrap(async (req, res) => {
   const email = String(req.body.email || "").trim();
@@ -604,6 +612,7 @@ app.patch("/api/auth/profile", auth, (req, res) => {
       name: req.body.name,
       signature: req.body.signature,
       initials: req.body.initials,
+      skipSignaturePrompt: req.body.skipSignaturePrompt === true,
     });
     res.json(store.publicUser(user));
   } catch (err) {

@@ -85,6 +85,24 @@ function write(data, skipEnsure) {
   fs.renameSync(tmp, STORE_FILE);
 }
 
+// Saved signatures and initials are PNG drawings from the signature pad.
+const MAX_MARK_CHARS = 400 * 1024;
+function cleanMark(value, label) {
+  const val = String(value || "");
+  if (!val) return "";
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(val)) {
+    const err = new Error(`${label} must be a drawn image`);
+    err.status = 400;
+    throw err;
+  }
+  if (val.length > MAX_MARK_CHARS) {
+    const err = new Error(`${label} image is too large. Clear it and draw it again.`);
+    err.status = 400;
+    throw err;
+  }
+  return val;
+}
+
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString("hex");
 }
@@ -108,6 +126,8 @@ function publicUser(user) {
     lastSignInSource: user.lastSignInSource || null,
     hasSignature: !!(user.signature && String(user.signature).startsWith("data:image")),
     hasInitials: !!(user.initials && String(user.initials).startsWith("data:image")),
+    // They chose "Skip" on the first-sign-in signature prompt.
+    signaturePromptSkipped: !!user.signaturePromptSkippedAt,
   };
 }
 
@@ -128,7 +148,7 @@ function getUserByEmail(email) {
   return read().users.find((u) => u.email === key) || null;
 }
 
-function createUser({ name, email, password, role }) {
+function createUser({ name, email, password, role, signature }) {
   const data = read();
   const key = String(email || "").trim().toLowerCase();
   if (data.users.some((u) => u.email === key)) {
@@ -136,6 +156,7 @@ function createUser({ name, email, password, role }) {
     err.status = 400;
     throw err;
   }
+  const mark = cleanMark(signature, "Signature");
   const salt = crypto.randomBytes(16).toString("hex");
   const firstUser = data.users.length === 0;
   const user = {
@@ -147,6 +168,7 @@ function createUser({ name, email, password, role }) {
     role: firstUser || role === "admin" ? "admin" : "user",
     createdAt: new Date().toISOString(),
   };
+  if (mark) user.signature = mark;
   data.users.push(user);
   write(data);
   return user;
@@ -457,23 +479,11 @@ function updateProfile(id, patch) {
     }
     user.name = name;
   }
-  if (patch.signature !== undefined) {
-    const val = String(patch.signature || "");
-    if (val && !val.startsWith("data:image")) {
-      const err = new Error("Signature must be a drawn image");
-      err.status = 400;
-      throw err;
-    }
-    user.signature = val;
-  }
-  if (patch.initials !== undefined) {
-    const val = String(patch.initials || "");
-    if (val && !val.startsWith("data:image")) {
-      const err = new Error("Initials must be a drawn image");
-      err.status = 400;
-      throw err;
-    }
-    user.initials = val;
+  if (patch.signature !== undefined) user.signature = cleanMark(patch.signature, "Signature");
+  if (patch.initials !== undefined) user.initials = cleanMark(patch.initials, "Initials");
+  // "Skip" on the first-sign-in prompt, so it is not shown again.
+  if (patch.skipSignaturePrompt === true && !user.signaturePromptSkippedAt) {
+    user.signaturePromptSkippedAt = new Date().toISOString();
   }
   write(data);
   return user;

@@ -348,6 +348,36 @@ async function ldapSearchPeople(query, limit = 10, override) {
   }
 }
 
+/**
+ * Whether this email belongs to someone in Active Directory (by mail or
+ * userPrincipalName), so sign-up can send them to their company account
+ * instead of making a second, password-only one. Needs the service account.
+ * Returns false when the directory is not set up or cannot be reached.
+ */
+async function ldapHasEmail(email, override) {
+  const cfg = override || getSettings().ldap;
+  const value = text(email).toLowerCase();
+  if (!cfg.enabled || !cfg.url || !cfg.baseDn || !cfg.bindDn || !EMAIL_RE.test(value)) return false;
+  let client;
+  try {
+    client = await connect(cfg);
+    await client.bind(cfg.bindDn, cfg.bindPassword);
+    const v = escapeFilter(value);
+    const { searchEntries } = await client.search(cfg.baseDn, {
+      scope: "sub",
+      filter: `(&(|(objectClass=user)(objectClass=inetOrgPerson))(|(mail=${v})(userPrincipalName=${v})))`,
+      sizeLimit: 1,
+      attributes: ["mail"],
+    });
+    return searchEntries.length > 0;
+  } catch (err) {
+    console.error(`DocySign: could not check the directory for ${value}: ${err.message}`);
+    return false;
+  } finally {
+    if (client) await client.unbind().catch(() => {});
+  }
+}
+
 const normDn = (dn) => String(dn).replace(/\s*,\s*/g, ",").toLowerCase();
 
 // Everyone in a group, through nested groups too. Only Active Directory
@@ -590,6 +620,7 @@ module.exports = {
   ldapAuthenticate,
   ldapSearchPeople,
   ldapListPeople,
+  ldapHasEmail,
   entraStart,
   entraFinish,
   createHandoff,

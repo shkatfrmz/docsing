@@ -380,6 +380,57 @@ test("changing a password signs out other devices", async () => {
   assert.equal((await call("GET", "/api/auth/me", { token: second.data.token })).status, 401);
 });
 
+
+test("a signature drawn at sign-up is saved with the account", async () => {
+  const res = await call("POST", "/api/auth/signup", {
+    body: { name: "Signer Sam", email: "sam-signs@example.com", password: "secret1", signature: PNG },
+  });
+  assert.equal(res.status, 201);
+  assert.equal(res.data.user.hasSignature, true);
+  const saved = await call("GET", "/api/auth/signature", { token: res.data.token });
+  assert.equal(saved.data.signature, PNG);
+
+  const again = await call("POST", "/api/auth/signup", {
+    body: { name: "Signer Sam", email: "SAM-signs@example.com", password: "secret1" },
+  });
+  assert.equal(again.status, 400);
+  assert.match(again.data.error, /already exists/);
+});
+
+test("sign-up refuses anything but a drawn PNG as a signature", async () => {
+  for (const signature of ["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4=", `${PNG}"onerror="x`]) {
+    const res = await call("POST", "/api/auth/signup", {
+      body: { name: "Bad Mark", email: `bad${counter++}@example.com`, password: "secret1", signature },
+    });
+    assert.equal(res.status, 400, signature);
+    assert.match(res.data.error, /drawn image/);
+  }
+  const huge = `data:image/png;base64,${"A".repeat(500 * 1024)}`;
+  const big = await call("POST", "/api/auth/signup", {
+    body: { name: "Big Mark", email: "big-mark@example.com", password: "secret1", signature: huge },
+  });
+  assert.equal(big.status, 400);
+  assert.match(big.data.error, /too large/);
+});
+
+test("the first-sign-in signature prompt ends once skipped or a signature is saved", async () => {
+  const user = await newUser("Prompt Person");
+  let me = await call("GET", "/api/auth/me", { token: user.token });
+  assert.equal(me.data.hasSignature, false);
+  assert.equal(me.data.signaturePromptSkipped, false);
+
+  const skipped = await call("PATCH", "/api/auth/profile", { token: user.token, body: { skipSignaturePrompt: true } });
+  assert.equal(skipped.status, 200);
+  assert.equal(skipped.data.signaturePromptSkipped, true);
+
+  const other = await newUser("Saver Person");
+  const saved = await call("PATCH", "/api/auth/profile", { token: other.token, body: { signature: PNG } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.hasSignature, true);
+  me = await call("GET", "/api/auth/me", { token: other.token });
+  assert.equal(me.data.hasSignature, true);
+});
+
 test("repeated failed logins are slowed down", async () => {
   const user = await newUser("Guessed Person");
   let last;

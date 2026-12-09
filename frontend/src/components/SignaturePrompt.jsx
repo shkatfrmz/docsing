@@ -6,7 +6,7 @@ import SignatureCapture from "./SignatureCapture.jsx";
 
 // Pages where the prompt would get in the way: signing has its own pad, and
 // the Account page is where signatures are managed.
-const QUIET = ["/sign/", "/account", "/auth/", "/login", "/signup"];
+const QUIET = ["/sign/", "/verify", "/account", "/auth/", "/login", "/signup"];
 
 /**
  * Asks once, after sign-in, for a signature to save with the account. Shown

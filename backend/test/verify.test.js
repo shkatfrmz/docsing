@@ -1,0 +1,230 @@
+// Document verification: the code and QR seal on completed documents, the
+// public check, and copy requests with an emailed code. Mail goes to a fake
+// SMTP server so the codes can be read back.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+const { SMTPServer } = require("smtp-server");
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "docysign-verify-"));
+process.env.DOCYSIGN_DATA_DIR = path.join(tmp, "data");
+process.env.DOCYSIGN_UPLOADS_DIR = path.join(tmp, "uploads");
+delete process.env.APP_URL;
+delete process.env.SMTP_USER;
+
+const received = [];
+const mail = new SMTPServer({
+  disabledCommands: ["STARTTLS"],
+  authOptional: true,
+  onData(stream, session, cb) {
+    let raw = "";
+    stream.on("data", (d) => { raw += d; });
+    stream.on("end", () => {
+      received.push({ raw, to: session.envelope.rcptTo.map((r) => r.address) });
+      cb();
+    });
+  },
+});
+
+let server;
+let base;
+const { app } = (() => {
+  process.env.SMTP_HOST = "127.0.0.1";
+  process.env.SMTP_NO_AUTH = "true";
+  process.env.SMTP_FROM = "docs@example.com";
+  return require("../server");
+})();
+const { normalizeCode, maskEmail } = require("../verify");
+
+test.before(async () => {
+  await new Promise((resolve) => mail.listen(0, "127.0.0.1", resolve));
+  process.env.SMTP_PORT = String(mail.server.address().port);
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+test.after(() => {
+  server.close();
+  mail.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+async function call(method, url, { token, body } = {}) {
+  const res = await fetch(base + url, {
+    method,
+    headers: {
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const type = res.headers.get("content-type") || "";
+  const data = type.includes("json") ? await res.json() : Buffer.from(await res.arrayBuffer());
+  return { status: res.status, data };
+}
+
+let counter = 0;
+async function newUser(name) {
+  counter += 1;
+  const email = `person${counter}@example.com`;
+  const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret1" } });
+  assert.equal(res.status, 201);
+  return { token: res.data.token, email, name };
+}
+
+// A one-signer document, sent and signed by its owner.
+async function completed(owner, extra = {}) {
+  const created = await call("POST", "/api/envelopes/sample", { token: owner.token });
+  const [first] = created.data.signers;
+  const saved = await call("PUT", `/api/envelopes/${created.data.id}`, {
+    token: owner.token,
+    body: {
+      signers: [{ id: first.id, name: owner.name, email: owner.email, role: "signer" }],
+      fields: [{ id: "n1", type: "name", signerId: first.id, page: 1, x: 8, y: 72, w: 24, h: 6 }],
+      ...extra,
+    },
+  });
+  assert.equal(saved.status, 200);
+  const sent = await call("POST", `/api/envelopes/${created.data.id}/send`, { token: owner.token, body: {} });
+  assert.equal(sent.status, 200);
+  const token = sent.data.signers[0].token;
+  const signed = await call("POST", `/api/sign/${token}`, { token: owner.token, body: { values: { n1: owner.name } } });
+  assert.equal(signed.status, 200);
+  assert.equal(signed.data.completed, true);
+  const env = await call("GET", `/api/envelopes/${created.data.id}`, { token: owner.token });
+  return env.data;
+}
+
+function lastCodeFor(email) {
+  const msg = [...received].reverse().find((m) => m.to.includes(email) && /verification code: \d{6}/.test(m.raw));
+  return msg && msg.raw.match(/verification code: (\d{6})/)[1];
+}
+
+test("codes are read however they are typed, emails are masked", () => {
+  assert.equal(normalizeCode("ds-7k4p 92xm-qh3t"), "DS-7K4P-92XM-QH3T");
+  assert.equal(normalizeCode("7K4P92XMQH3T"), "DS-7K4P-92XM-QH3T");
+  assert.equal(normalizeCode("DS-7K4P-92XM"), "");
+  assert.equal(normalizeCode("DS-0000-0000-0000"), "", "no 0 in the alphabet");
+  assert.equal(maskEmail("khalid@labnet.local"), "kh***@labnet.local");
+});
+
+test("a completed document gets a verification code, and anyone can check it", async () => {
+  const owner = await newUser("Sara Owner");
+  const env = await completed(owner);
+  assert.match(env.verifyCode, /^DS-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(env.verifyCopies, "manual", "copies need the sender's approval unless they choose otherwise");
+
+  const info = await call("GET", `/api/verify/${env.verifyCode.toLowerCase()}`);
+  assert.equal(info.status, 200);
+  assert.equal(info.data.title, env.title);
+  assert.equal(info.data.status, "completed");
+  assert.equal(info.data.signers[0].email, maskEmail(owner.email), "email addresses are never shown in full");
+  assert.equal(info.data.signers[0].via, "local", "signed while signed in to their DocySign account");
+  assert.equal(JSON.stringify(info.data).includes(owner.email), false);
+
+  const pdf = await call("GET", `/api/envelopes/${env.id}/download`, { token: owner.token });
+  assert.equal(pdf.status, 200);
+  const hash = crypto.createHash("sha256").update(pdf.data).digest("hex");
+  assert.equal(info.data.fingerprint, hash, "the fingerprint is of the signed PDF people receive");
+
+  const same = await call("POST", `/api/verify/${env.verifyCode}/check`, { body: { sha256: hash } });
+  assert.equal(same.data.match, true);
+  const changed = await call("POST", `/api/verify/${env.verifyCode}/check`, { body: { sha256: "0".repeat(64) } });
+  assert.equal(changed.data.match, false);
+
+  const form = new FormData();
+  form.append("file", new Blob([Buffer.concat([pdf.data, Buffer.from(" ")])]), "copy.pdf");
+  const uploaded = await (await fetch(`${base}/api/verify/${env.verifyCode}/check`, { method: "POST", body: form })).json();
+  assert.equal(uploaded.match, false, "one extra byte is a different document");
+
+  assert.equal((await call("GET", "/api/verify/DS-2222-2222-2222")).status, 404);
+});
+
+test("manual copies: the requester confirms their email, then the sender approves", async () => {
+  const owner = await newUser("Manual Owner");
+  const env = await completed(owner);
+
+  const bad = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "A", email: "nope" } });
+  assert.equal(bad.status, 400);
+
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, {
+    body: { name: "Rami Auditor", email: "rami@audit.example", company: "Audit Co", reason: "Due diligence" },
+  });
+  assert.equal(asked.status, 201);
+  const code = lastCodeFor("rami@audit.example");
+  assert.ok(code, "the 6-digit code was emailed");
+
+  const before = await call("GET", `/api/envelopes/${env.id}/verification`, { token: owner.token });
+  assert.equal(before.data.requests.length, 0, "unconfirmed requests don't bother the sender");
+
+  const wrong = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, {
+    body: { code: code === "000000" ? "111111" : "000000" },
+  });
+  assert.equal(wrong.status, 400);
+
+  const ok = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, { body: { code } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.status, "pending");
+  assert.equal(ok.data.download, undefined);
+
+  const again = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, { body: { code } });
+  assert.equal(again.status, 400, "a code works once");
+
+  const list = await call("GET", `/api/envelopes/${env.id}/verification`, { token: owner.token });
+  assert.equal(list.data.requests.length, 1);
+  assert.equal(list.data.requests[0].company, "Audit Co");
+  assert.equal(list.data.requests[0].status, "pending");
+
+  const stranger = await newUser("Not The Owner");
+  const denied = await call("POST", `/api/envelopes/${env.id}/verification/requests/${list.data.requests[0].id}/approve`, { token: stranger.token });
+  assert.equal(denied.status, 403);
+
+  const mailsBefore = received.length;
+  const approved = await call("POST", `/api/envelopes/${env.id}/verification/requests/${list.data.requests[0].id}/approve`, { token: owner.token });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.emailed, true);
+  const copy = received.slice(mailsBefore).find((m) => m.to.includes("rami@audit.example"));
+  assert.ok(copy, "the requester got the verified copy");
+  assert.match(copy.raw, /application\/pdf/);
+
+  const after = await call("GET", `/api/envelopes/${env.id}`, { token: owner.token });
+  const trail = after.data.audit.map((a) => a.action).join("\n");
+  assert.match(trail, /Asked for a verified copy \(Audit Co\)\. Reason: Due diligence/);
+  assert.match(trail, /Approved and sent a verified copy to Rami Auditor/);
+});
+
+test("automatic copies go out as soon as the email is confirmed", async () => {
+  const owner = await newUser("Auto Owner");
+  const env = await completed(owner, { verifyCopies: "auto" });
+  assert.equal(env.verifyCopies, "auto");
+
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Lina Bank", email: "lina@bank.example" } });
+  const ok = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, {
+    body: { code: lastCodeFor("lina@bank.example") },
+  });
+  assert.equal(ok.data.status, "approved");
+  assert.equal(ok.data.emailed, true);
+
+  const link = new URL(ok.data.download);
+  const file = await call("GET", link.pathname);
+  assert.equal(file.status, 200);
+  assert.equal(file.data.subarray(0, 5).toString(), "%PDF-");
+  assert.equal((await call("GET", `/api/verify/download/${"a".repeat(48)}`)).status, 404);
+});
+
+test("the sender can stop sharing copies at any time", async () => {
+  const owner = await newUser("Private Owner");
+  const env = await completed(owner);
+  const set = await call("PUT", `/api/envelopes/${env.id}/verification`, { token: owner.token, body: { copies: "none" } });
+  assert.equal(set.status, 200);
+
+  const info = await call("GET", `/api/verify/${env.verifyCode}`);
+  assert.equal(info.data.copies, "none");
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Someone Else", email: "x@y.example" } });
+  assert.equal(asked.status, 403);
+  assert.equal((await call("PUT", `/api/envelopes/${env.id}/verification`, { token: owner.token, body: { copies: "maybe" } })).status, 400);
+});

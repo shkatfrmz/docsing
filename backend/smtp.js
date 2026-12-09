@@ -498,6 +498,8 @@ async function sendTestEmail(settings, to) {
 }
 
 module.exports = {
+  sendMail,
+  wrapHtml,
   envSettings,
   isConfigured,
   publicSettings,

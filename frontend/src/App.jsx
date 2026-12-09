@@ -22,6 +22,7 @@ const Envelope = lazy(() => import("./pages/Envelope.jsx"));
 const Sign = lazy(() => import("./pages/Sign.jsx"));
 const Preview = lazy(() => import("./pages/Preview.jsx"));
 const Admin = lazy(() => import("./pages/Admin.jsx"));
+const Verify = lazy(() => import("./pages/Verify.jsx"));
 
 // Pages that show the left menu. Preparing and signing are full-width tasks.
 const SHELL_PATHS = ["/app", "/mail", "/contacts", "/account", "/admin", "/envelope/", "/preview/"];
@@ -258,6 +259,8 @@ export default function App() {
         <Route path="/envelope/:id" element={<RequireAuth><Envelope /></RequireAuth>} />
         <Route path="/preview/:id" element={<RequireAuth><Preview /></RequireAuth>} />
         <Route path="/sign/:token" element={<Sign />} />
+        <Route path="/verify" element={<Verify />} />
+        <Route path="/verify/:code" element={<Verify />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </Suspense>

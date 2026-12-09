@@ -5,6 +5,7 @@ import { useAuth } from "../auth.jsx";
 import PeopleInput from "../components/PeopleInput.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import { fieldLabel, recipientColor } from "../lib/fields.js";
+import { COPY_CHOICES } from "../lib/verify.js";
 
 const FIELD_TYPES = [
   { type: "signature", w: 24, h: 8 },
@@ -59,6 +60,7 @@ export default function Prepare() {
   const [cc, setCc] = useState([]);
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
+  const [verifyCopies, setVerifyCopies] = useState("manual");
   const [contacts, setContacts] = useState([]);
   const [currentSignerId, setCurrentSignerId] = useState("");
   const [placing, setPlacing] = useState(null);
@@ -86,6 +88,7 @@ export default function Prepare() {
       setCc(data.cc || []);
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
+      setVerifyCopies(data.verifyCopies || "manual");
       setCurrentSignerId(list[0].id);
       // Recipients already filled in: go straight to placing fields.
       setStep(list.every((s) => s.name && s.email) ? 2 : 1);
@@ -102,7 +105,8 @@ export default function Prepare() {
     cc,
     signingOrder,
     expiresAt: expiresAt || null,
-  }), [title, message, signers, fields, cc, signingOrder, expiresAt]);
+    verifyCopies,
+  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies]);
 
   // The first payload after loading is the saved state.
   const serialized = JSON.stringify(payload);
@@ -429,6 +433,21 @@ export default function Prepare() {
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
             />
+            <fieldset className="copies-fieldset" style={{ marginTop: 16 }}>
+              <legend className="label">Verified copies</legend>
+              <div className="hint" style={{ marginTop: 0 }}>
+                The signed PDF carries a QR code. Anyone who scans it can see who signed and check their copy. When
+                they ask for a copy of the signed document:
+              </div>
+              <div className="copies-choice">
+                {COPY_CHOICES.map((c) => (
+                  <label key={c.id} className="check-label">
+                    <input type="radio" name="verify-copies" value={c.id} checked={verifyCopies === c.id} onChange={() => setVerifyCopies(c.id)} />
+                    <span><strong>{c.label}</strong> <span className="meta">{c.hint}</span></span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
           </section>
         </div>
       )}
@@ -581,6 +600,7 @@ export default function Prepare() {
               <dt>Message</dt><dd>{message || "No message"}</dd>
               <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
               <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
+              <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).label}</dd>
             </dl>
           </section>
 

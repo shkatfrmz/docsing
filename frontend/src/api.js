@@ -236,6 +236,15 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
   duplicate: (id) => request(`/api/envelopes/${id}/duplicate`, { method: "POST" }),
+  verification: (id) => request(`/api/envelopes/${id}/verification`),
+  setVerifyCopies: (id, copies) =>
+    request(`/api/envelopes/${id}/verification`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ copies }),
+    }),
+  decideVerifyRequest: (id, requestId, decision) =>
+    request(`/api/envelopes/${id}/verification/requests/${requestId}/${decision}`, { method: "POST" }),
   saveTemplate: (id, title) =>
     request(`/api/envelopes/${id}/template`, {
       method: "POST",

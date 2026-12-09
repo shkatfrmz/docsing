@@ -6,6 +6,7 @@ import Logo from "../components/Logo.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import SignaturePad from "../components/SignaturePad.jsx";
 import SignatureCapture from "../components/SignatureCapture.jsx";
+import SignatureUpload from "../components/SignatureUpload.jsx";
 import { FIELD_ACTIONS, byPosition, fieldLabel } from "../lib/fields.js";
 import { initialsOf, typedSignature } from "../lib/signature.js";
 
@@ -187,7 +188,7 @@ export default function Sign() {
       else if (mode === "type") img = text ? typedSignature(text) : "";
       else img = draw;
       if (!img) {
-        setError(mode === "type" ? "Type your name first" : "Draw your signature first, or switch to Type");
+        setError(mode === "type" ? "Type your name first" : mode === "upload" ? "Upload a photo or PDF of your signature first" : "Draw your signature first, or switch to Type or Upload");
         return;
       }
       applyValue(img);
@@ -528,8 +529,9 @@ export default function Sign() {
                   {(active.type === "signature" ? savedSig.signature : savedSig.initials) && (
                     <button type="button" className={`btn btn-sm ${mode === "saved" ? "btn-primary" : "btn-ghost"}`} onClick={() => setMode("saved")}>Saved</button>
                   )}
-                  <button type="button" className={`btn btn-sm ${mode === "draw" ? "btn-primary" : "btn-ghost"}`} onClick={() => setMode("draw")}>Draw</button>
+                  <button type="button" className={`btn btn-sm ${mode === "draw" ? "btn-primary" : "btn-ghost"}`} onClick={() => { setDraw(""); setMode("draw"); }}>Draw</button>
                   <button type="button" className={`btn btn-sm ${mode === "type" ? "btn-primary" : "btn-ghost"}`} onClick={() => setMode("type")}>Type</button>
+                  <button type="button" className={`btn btn-sm ${mode === "upload" ? "btn-primary" : "btn-ghost"}`} onClick={() => { setDraw(""); setMode("upload"); }}>Upload</button>
                 </div>
                 {mode === "saved" ? (
                   <img
@@ -537,6 +539,8 @@ export default function Sign() {
                     alt="Saved signature"
                     style={{ width: "100%", maxHeight: 120, objectFit: "contain", background: "#fff", borderRadius: 8 }}
                   />
+                ) : mode === "upload" ? (
+                  <SignatureUpload key={active.id} onChange={setDraw} kind={active.type} />
                 ) : mode === "draw" ? (
                   <SignaturePad
                     key={active.id}

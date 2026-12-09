@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
-import SignaturePad from "../components/SignaturePad.jsx";
+import SignatureCapture from "../components/SignatureCapture.jsx";
+import { initialsOf } from "../lib/signature.js";
 
 export default function Account() {
   const { user, setUser } = useAuth();
@@ -19,6 +20,8 @@ export default function Account() {
   useEffect(() => {
     api.signature().then(setSaved).catch(() => {});
   }, []);
+
+  const current = drawKind === "signature" ? saved.signature : saved.initials;
 
   async function saveName(e) {
     e.preventDefault();
@@ -49,7 +52,6 @@ export default function Account() {
       const next = await api.updateProfile(patch);
       setUser(next);
       setSaved(await api.signature());
-      setDraw("");
       setOk(kind === "initials" ? "Initials saved." : "Signature saved.");
     } catch (err) {
       setError(err.message);
@@ -124,26 +126,37 @@ export default function Account() {
 
       <div className="card settings-card" style={{ marginTop: 16 }}>
         <h3 className="serif" style={{ marginTop: 0 }}>Saved signature</h3>
-        <p className="meta">Adopt this mark on any envelope instead of drawing each time.</p>
+        <p className="meta">Used on any document in one click. Replace it whenever you like: draw it, type it, or upload a photo or PDF of your signature on paper.</p>
         <div className="row" style={{ margin: "12px 0" }}>
-          <button type="button" className={`btn btn-sm ${drawKind === "signature" ? "btn-primary" : "btn-ghost"}`} onClick={() => setDrawKind("signature")}>Signature</button>
-          <button type="button" className={`btn btn-sm ${drawKind === "initials" ? "btn-primary" : "btn-ghost"}`} onClick={() => setDrawKind("initials")}>Initials</button>
+          <button type="button" className={`btn btn-sm ${drawKind === "signature" ? "btn-primary" : "btn-ghost"}`} onClick={() => { setDrawKind("signature"); setDraw(""); }}>Signature</button>
+          <button type="button" className={`btn btn-sm ${drawKind === "initials" ? "btn-primary" : "btn-ghost"}`} onClick={() => { setDrawKind("initials"); setDraw(""); }}>Initials</button>
         </div>
-        {(drawKind === "signature" ? saved.signature : saved.initials) && (
+        <div className="label">Current {drawKind}</div>
+        {current ? (
           <img
-            src={drawKind === "signature" ? saved.signature : saved.initials}
-            alt=""
+            src={current}
+            alt={`Your saved ${drawKind}`}
             style={{ width: "100%", maxHeight: 100, objectFit: "contain", background: "#fff", borderRadius: 8, marginBottom: 12 }}
           />
+        ) : (
+          <p className="meta" style={{ marginTop: 4 }}>None saved yet.</p>
         )}
-        <SignaturePad onChange={setDraw} />
+        <div className="label" style={{ marginTop: 8 }}>{current ? `Replace your ${drawKind}` : `Create your ${drawKind}`}</div>
+        <SignatureCapture
+          key={drawKind}
+          kind={drawKind}
+          onChange={setDraw}
+          name={drawKind === "initials" ? initialsOf(user.name) : user.name}
+        />
         <div className="row" style={{ marginTop: 12 }}>
-          <button type="button" className="btn btn-gold" disabled={busy} onClick={() => saveMark(drawKind)}>
-            Save {drawKind}
+          <button type="button" className="btn btn-gold" disabled={busy || !draw} onClick={() => saveMark(drawKind)}>
+            {current ? `Replace ${drawKind}` : `Save ${drawKind}`}
           </button>
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => clearMark(drawKind)}>
-            Clear saved
-          </button>
+          {current && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => clearMark(drawKind)}>
+              Remove saved {drawKind}
+            </button>
+          )}
         </div>
       </div>
 

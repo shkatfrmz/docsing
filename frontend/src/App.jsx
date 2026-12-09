@@ -4,6 +4,7 @@ import { useAuth } from "./auth.jsx";
 import { safeNext } from "./api.js";
 import Logo from "./components/Logo.jsx";
 import Icon from "./components/Icon.jsx";
+import SignaturePrompt from "./components/SignaturePrompt.jsx";
 import { initialsOf } from "./lib/status.jsx";
 import Landing from "./pages/Landing.jsx";
 import Login from "./pages/Login.jsx";
@@ -203,6 +204,7 @@ export default function App() {
       </Suspense>
       </div>
       </div>
+      <SignaturePrompt />
     </>
   );
 }

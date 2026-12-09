@@ -5,11 +5,93 @@ import { useAuth } from "../auth.jsx";
 import Logo from "../components/Logo.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import SignaturePad from "../components/SignaturePad.jsx";
+import SignatureCapture from "../components/SignatureCapture.jsx";
 import { FIELD_ACTIONS, byPosition, fieldLabel } from "../lib/fields.js";
+import { initialsOf, typedSignature } from "../lib/signature.js";
+
+/**
+ * After signing without an account: create one in a single step. Name and
+ * email come from the invitation and the signature from the document, so
+ * usually only a password is needed.
+ */
+function QuickAccount({ token, invitedEmail, invitedName, signature }) {
+  const { signup } = useAuth();
+  const [name, setName] = useState(invitedName || "");
+  const [password, setPassword] = useState("");
+  const [keepSignature, setKeepSignature] = useState(true);
+  const [fresh, setFresh] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [company, setCompany] = useState(false);
+  const loginLink = `/login?email=${encodeURIComponent(invitedEmail)}&next=${encodeURIComponent(`/sign/${token}`)}`;
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const mark = signature ? (keepSignature ? signature : "") : fresh;
+      await signup({ name, email: invitedEmail, password, signature: mark || undefined });
+    } catch (err) {
+      setError(err.message);
+      setCompany(/company account/i.test(err.message));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="quick-account" style={{ marginTop: 14 }}>
+      <h4 style={{ margin: "0 0 4px" }}>Create your DocySign account</h4>
+      <p className="meta" style={{ marginTop: 0 }}>
+        Optional. Keep this document in your own workspace and sign the next one in a click.
+      </p>
+      <label className="label" htmlFor="qa-name">Name</label>
+      <input id="qa-name" className="input" value={name} onChange={(e) => setName(e.target.value)} required minLength={2} autoComplete="name" />
+      <label className="label" htmlFor="qa-email" style={{ marginTop: 10 }}>Email</label>
+      <input id="qa-email" className="input" value={invitedEmail} readOnly aria-readonly="true" />
+      <label className="label" htmlFor="qa-pass" style={{ marginTop: 10 }}>Choose a password</label>
+      <input
+        id="qa-pass"
+        className="input"
+        type="password"
+        minLength={6}
+        required
+        autoComplete="new-password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+      />
+      <div className="hint">At least 6 characters.</div>
+      <div className="label" style={{ marginTop: 10 }}>Signature</div>
+      {signature ? (
+        <>
+          <img
+            src={signature}
+            alt="The signature you used on this document"
+            style={{ display: "block", maxWidth: "100%", maxHeight: 80, background: "#fff", borderRadius: 8 }}
+          />
+          <label className="check-label" style={{ marginTop: 6 }}>
+            <input type="checkbox" checked={keepSignature} onChange={(e) => setKeepSignature(e.target.checked)} />
+            Save this signature to my account
+          </label>
+        </>
+      ) : (
+        <SignatureCapture onChange={setFresh} name={name} />
+      )}
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="row" style={{ marginTop: 14, flexWrap: "wrap" }}>
+        <button className="btn btn-gold" type="submit" disabled={busy}>
+          {busy ? "Creating account…" : "Create account"}
+        </button>
+        <Link className="btn btn-ghost" to={loginLink}>{company ? "Sign in with your company account" : "I already have an account"}</Link>
+      </div>
+    </form>
+  );
+}
 
 export default function Sign() {
   const { token } = useParams();
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
   const [info, setInfo] = useState(null);
   const [values, setValues] = useState({});
   const [active, setActive] = useState(null);
@@ -24,6 +106,15 @@ export default function Sign() {
   const [showDecline, setShowDecline] = useState(false);
   const [reason, setReason] = useState("");
   const [savedSig, setSavedSig] = useState({ signature: "", initials: "" });
+  // "Save as my signature for next time", for people signed in as the signer.
+  const [remember, setRemember] = useState(true);
+  // The last signature drawn or typed here, offered when creating an account.
+  const [usedSignature, setUsedSignature] = useState("");
+  const [signupOpen, setSignupOpen] = useState(false);
+
+  useEffect(() => {
+    api.authOptions().then((o) => setSignupOpen(!!o.localSignup)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     api.signInfo(token)
@@ -52,16 +143,6 @@ export default function Sign() {
   function applyValue(val) {
     if (!active) return;
     setValues((prev) => ({ ...prev, [active.id]: val }));
-  }
-
-  function initialsOf(name) {
-    return String(name || "")
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((part) => [...part][0])
-      .join("")
-      .slice(0, 4)
-      .toUpperCase();
   }
 
   function toggleCheckbox(f) {
@@ -93,22 +174,8 @@ export default function Sign() {
     setActive(f);
   }
 
-  // Renders typed text as a signature image, sized to the text so long names
-  // are never cut off.
-  function typedSignature(text) {
-    const font = "italic 54px Georgia, 'Times New Roman', serif";
-    const probe = document.createElement("canvas").getContext("2d");
-    probe.font = font;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(160, Math.ceil(probe.measureText(text).width) + 48);
-    canvas.height = 120;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#0b1f3a";
-    ctx.font = font;
-    ctx.textBaseline = "middle";
-    ctx.fillText(text, 24, 62);
-    return canvas.toDataURL("image/png");
-  }
+  // Signed in as the person this link is for, so their account can keep the signature.
+  const signerIsMe = !!(user && info && user.email === info.signer.email);
 
   function saveField() {
     if (!active) return;
@@ -124,6 +191,18 @@ export default function Sign() {
         return;
       }
       applyValue(img);
+      if (mode !== "saved") {
+        if (active.type === "signature") setUsedSignature(img);
+        if (signerIsMe && remember) {
+          const kind = active.type;
+          api.updateProfile({ [kind]: img })
+            .then((next) => {
+              setUser(next);
+              setSavedSig((prev) => ({ ...prev, [kind]: img }));
+            })
+            .catch(() => {});
+        }
+      }
     } else {
       if (!text && active.required !== false) {
         setError("Enter a value");
@@ -197,7 +276,6 @@ export default function Sign() {
 
   const invitedEmail = info.signer.email;
   const sameAccount = !!(user && user.email === invitedEmail);
-  const signupQs = `email=${encodeURIComponent(invitedEmail)}&name=${encodeURIComponent(info.signer.name || "")}&next=${encodeURIComponent(`/sign/${token}`)}`;
 
   const canAct = !closed;
   const filledCount = fields.filter((f) => values[f.id]).length;
@@ -306,7 +384,7 @@ export default function Sign() {
             </p>
             {!user && (
               <p className="meta" style={{ marginTop: 8 }}>
-                No DocySign account is required to sign. Create a free account with {invitedEmail} if you want this document in a workspace.
+                You don't need a DocySign account to sign, so you're all done.
               </p>
             )}
             {user && !sameAccount && (
@@ -325,13 +403,18 @@ export default function Sign() {
                   <Link className="btn btn-ghost" to="/mail">Open mail</Link>
                 </>
               )}
-              {!user && (
-                <>
-                  <Link className="btn btn-gold" to={`/signup?${signupQs}`}>Create account as {invitedEmail}</Link>
-                  <Link className="btn btn-ghost" to={`/login?email=${encodeURIComponent(invitedEmail)}&next=${encodeURIComponent(`/sign/${token}`)}`}>I already have an account</Link>
-                </>
+              {!user && !signupOpen && (
+                <Link className="btn btn-ghost" to={`/login?email=${encodeURIComponent(invitedEmail)}&next=${encodeURIComponent(`/sign/${token}`)}`}>I have an account</Link>
               )}
             </div>
+            {!user && signupOpen && (
+              <QuickAccount
+                token={token}
+                invitedEmail={invitedEmail}
+                invitedName={info.signer.name}
+                signature={usedSignature}
+              />
+            )}
           </div>
         )}
       </div>
@@ -468,6 +551,12 @@ export default function Sign() {
                     onChange={(e) => setTyped(e.target.value)}
                     placeholder={active.type === "initials" ? "Your initials" : "Your full name"}
                   />
+                )}
+                {signerIsMe && mode !== "saved" && (
+                  <label className="check-label" style={{ marginTop: 10 }}>
+                    <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                    {active.type === "initials" ? "Save as my initials for next time" : "Save as my signature for next time"}
+                  </label>
                 )}
               </>
             )}

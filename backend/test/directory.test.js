@@ -248,6 +248,25 @@ test("local accounts keep working, sign-up is closed, directory users cannot set
   assert.match(change.data.error, /company directory/);
 });
 
+test("sign-up sends company emails to their company account", async () => {
+  const current = (await call("GET", "/api/settings/auth", { token: admin })).data;
+  await call("PUT", "/api/settings/auth", { token: admin, body: { ...current, localSignup: true } });
+  try {
+    // Nora is in Active Directory (though not in the DocySign group), by mail and by UPN.
+    for (const email of ["nora@corp.example", "NORA@corp.example"]) {
+      const res = await call("POST", "/api/auth/signup", { body: { name: "Nora", email, password: "secret1" } });
+      assert.equal(res.status, 409, email);
+      assert.equal(res.data.company, true);
+      assert.match(res.data.error, /company account/);
+    }
+    // Outside signers are welcome.
+    const guest = await call("POST", "/api/auth/signup", { body: { name: "Guest Signer", email: "guest@outside.example", password: "secret1" } });
+    assert.equal(guest.status, 201);
+  } finally {
+    await call("PUT", "/api/settings/auth", { token: admin, body: { ...current, localSignup: false } });
+  }
+});
+
 test("the admin test button reports what the directory returned", async () => {
   const ok = await call("POST", "/api/settings/auth/ldap/test", { token: admin, body: { username: "omar", password: "omar-pass" } });
   assert.equal(ok.status, 200);

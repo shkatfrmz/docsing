@@ -1454,6 +1454,8 @@ app.delete("/api/envelopes/:id", auth, (req, res) => {
   store.deleteEnvelope(env.id);
   removeUpload(env.file);
   removeUpload(env.signedFile);
+  // Verified copies stamped for people who asked for one.
+  for (const r of (env.verify && env.verify.requests) || []) removeUpload(r.copyFile);
   res.json({ ok: true });
 });
 

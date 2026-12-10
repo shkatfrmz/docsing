@@ -2217,3 +2217,4 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 .verify-panel .verify-requests li { padding: 10px 0; }
 .verify-panel-code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 18px; font-weight: 600; letter-spacing: 1px; }
 .verify-panel .person-actions .btn { text-decoration: none; }
+.verify-again { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hairline); }

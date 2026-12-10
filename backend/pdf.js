@@ -225,16 +225,16 @@ function certificatePageEnabled() {
 
 /**
  * The verification seal: a QR code in the bottom-right corner of a page,
- * with the address and code to check the document at. Drawn upright on the
+ * with the verification code. The QR code carries the address. Drawn upright on the
  * page as people see it, whatever its rotation.
  */
 const SEAL_QR = 46;
 const SEAL_MARGIN = 8;
-async function drawVerificationSeal(page, kit, qr, { code, host }) {
+async function drawVerificationSeal(page, kit, qr, { code }) {
   const geo = pageGeometry(page);
   const angle = degrees(geo.angle);
   const line1 = "Electronically signed with DocySign";
-  const line2 = `Verify: ${host}/verify  ·  ${code}`;
+  const line2 = `Scan to verify  ·  ${code}`;
   const w1 = await kit.measure(line1, "bold", 6.5);
   const w2 = await kit.measure(line2, "regular", 6);
   const qrX = geo.width - SEAL_MARGIN - SEAL_QR;
@@ -361,8 +361,7 @@ async function stampEnvelope(envelope, originalPath, outputPath, verify) {
 
   if (verify && verify.url && verify.code) {
     const qr = QRCode.create(verify.url, { errorCorrectionLevel: "L" });
-    const host = new URL(verify.url).host;
-    for (const page of pdf.getPages()) await drawVerificationSeal(page, kit, qr, { code: verify.code, host });
+    for (const page of pdf.getPages()) await drawVerificationSeal(page, kit, qr, { code: verify.code });
   }
 
   const out = await pdf.save();
@@ -455,6 +454,86 @@ async function drawCertificate(pdf, kit, envelope, originalHash, verify) {
   }
 }
 
+const COPY_GREEN = rgb(0.06, 0.49, 0.06);
+
+/**
+ * Makes the copy sent to someone who asked for one: the signed PDF with a
+ * "Verified copy" stamp above the QR seal on every page, naming who it was
+ * issued to, and a faint diagonal watermark. The signed original is unchanged.
+ */
+async function stampVerifiedCopy(inputPath, outputPath, { issuedTo, issuedAt, ref }) {
+  const pdf = await PDFDocument.load(fs.readFileSync(inputPath));
+  const kit = await createTextKit(pdf);
+  const mark = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const when = new Date(issuedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const title = "VERIFIED COPY";
+  const detail = `Issued to ${issuedTo} · ${when}`;
+  const refLine = `Ref ${ref}`;
+
+  for (const page of pdf.getPages()) {
+    const geo = pageGeometry(page);
+    const angle = geo.angle;
+
+    // Faint watermark across the middle of the page.
+    const wmSize = Math.min(geo.width, geo.height) / 9;
+    const wmWidth = mark.widthOfTextAtSize(title, wmSize);
+    const tilt = Math.atan2(geo.height, geo.width);
+    const dx = Math.cos(tilt);
+    const dy = Math.sin(tilt);
+    const sx = geo.width / 2 - (wmWidth / 2) * dx + (wmSize * 0.35) * dy;
+    const sy = geo.height / 2 - (wmWidth / 2) * dy - (wmSize * 0.35) * dx;
+    page.drawText(title, {
+      ...geo.toPage(sx, sy),
+      size: wmSize,
+      font: mark,
+      color: COPY_GREEN,
+      opacity: 0.07,
+      rotate: degrees(angle + (tilt * 180) / Math.PI),
+    });
+
+    // The stamp, right-aligned above the QR seal.
+    let size = 6.5;
+    let detailText = detail;
+    const maxText = Math.min(260, geo.width - 60);
+    while (size > 5 && (await kit.measure(detailText, "regular", size)) > maxText) size -= 0.25;
+    detailText = await kit.truncate(detailText, "regular", size, maxText);
+    const textWidth = Math.max(
+      await kit.measure(title, "bold", 8),
+      await kit.measure(detailText, "regular", size),
+      await kit.measure(refLine, "regular", 6)
+    );
+    const boxW = textWidth + 30;
+    const boxH = 34;
+    const boxX = geo.width - SEAL_MARGIN - boxW;
+    const boxY = SEAL_MARGIN + SEAL_QR + 6;
+    page.drawRectangle({
+      ...geo.toPage(boxX, boxY),
+      width: boxW,
+      height: boxH,
+      color: rgb(0.93, 0.98, 0.93),
+      borderColor: COPY_GREEN,
+      borderWidth: 1,
+      rotate: degrees(angle),
+    });
+    // A tick in a circle.
+    const cx = boxX + 11;
+    const cy = boxY + boxH / 2;
+    page.drawCircle({ ...geo.toPage(cx, cy), size: 6.5, color: COPY_GREEN });
+    page.drawLine({ start: geo.toPage(cx - 3, cy), end: geo.toPage(cx - 0.8, cy - 2.4), thickness: 1.3, color: rgb(1, 1, 1) });
+    page.drawLine({ start: geo.toPage(cx - 0.8, cy - 2.4), end: geo.toPage(cx + 3.2, cy + 2.6), thickness: 1.3, color: rgb(1, 1, 1) });
+    const tx = boxX + 22;
+    await kit.draw(page, title, { x: tx, y: boxY + 23, size: 8, style: "bold", color: COPY_GREEN, toPage: geo.toPage, angle });
+    await kit.draw(page, detailText, { x: tx, y: boxY + 13, size, color: INK, toPage: geo.toPage, angle });
+    await kit.draw(page, refLine, { x: tx, y: boxY + 4.5, size: 6, color: MUTED, toPage: geo.toPage, angle });
+  }
+
+  const out = await pdf.save();
+  const tmp = `${outputPath}.tmp`;
+  fs.writeFileSync(tmp, out);
+  fs.renameSync(tmp, outputPath);
+  return sha256(out);
+}
+
 /** Throws a readable error unless the file is a PDF we will be able to stamp later. */
 async function inspectPdf(filePath) {
   const bytes = fs.readFileSync(filePath);
@@ -534,4 +613,4 @@ async function createSampleContract() {
   return Buffer.from(await pdf.save());
 }
 
-module.exports = { stampEnvelope, createSampleContract, inspectPdf, sha256 };
+module.exports = { stampEnvelope, stampVerifiedCopy, createSampleContract, inspectPdf, sha256 };

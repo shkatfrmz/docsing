@@ -1756,7 +1756,7 @@ app.use((err, req, res, _next) => {
 
 async function start() {
   try {
-    const storage = await store.init();
+    const storage = await store.initWithRetry();
     console.log(
       storage.storage === "sql"
         ? "DocySign data: SQL Server (DOCYSIGN_SQL_CONNECTION)"

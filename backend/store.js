@@ -711,7 +711,14 @@ async function init({ connectionString = process.env.DOCYSIGN_SQL_CONNECTION, lo
   if (!connectionString) return { storage: "file", file: STORE_FILE };
   const { createSqlStore } = require("./sqlstore");
   const next = createSqlStore(connectionString, log);
-  let data = await next.open();
+  let data;
+  try {
+    data = await next.open();
+  } catch (err) {
+    // Don't leave a half-open connection behind for the next attempt.
+    await next.close().catch(() => {});
+    throw err;
+  }
   let imported = 0;
   if (next.isEmpty(data) && fs.existsSync(STORE_FILE)) {
     const fileData = readFile();
@@ -732,6 +739,27 @@ async function init({ connectionString = process.env.DOCYSIGN_SQL_CONNECTION, lo
   return { storage: "sql", imported };
 }
 
+/**
+ * init(), tried again after a pause when it fails: SQL Server can refuse or
+ * return a broken result for a moment while it starts or is busy. Waits
+ * 5, 10, 20, 30, 30... seconds between tries, up to `attempts` tries.
+ */
+async function initWithRetry(options = {}, { attempts = 8, firstDelayMs = 5000, maxDelayMs = 30000, wait } = {}) {
+  const log = options.log || console;
+  const pause = wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let delay = firstDelayMs;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await init(options);
+    } catch (err) {
+      if (attempt >= attempts) throw err;
+      log.error(`Could not open the DocySign data (try ${attempt} of ${attempts}): ${err.message}. Trying again in ${Math.round(delay / 1000)} s.`);
+      await pause(delay);
+      delay = Math.min(delay * 2, maxDelayMs);
+    }
+  }
+}
+
 // Waits until every change is saved, then disconnects from SQL Server.
 async function close() {
   if (!sqlStore) return;
@@ -748,6 +776,7 @@ function storageStatus() {
 
 module.exports = {
   init,
+  initWithRetry,
   close,
   storageStatus,
   publicUser,

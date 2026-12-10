@@ -120,3 +120,22 @@ test("a record that cannot be saved is refused without changing anything", { ski
   await store.init({ connectionString: conn(DB), log: quiet });
   assert.equal(store.listEnvelopes().length, before);
 });
+
+test("startup tries the database again, waiting longer each time, before giving up", async () => {
+  const store = require("../store");
+  const waits = [];
+  const errors = [];
+  const log = { log() {}, error: (m) => errors.push(m) };
+  await assert.rejects(
+    store.initWithRetry(
+      { connectionString: "Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1;Database=x;Trusted_Connection=yes;TrustServerCertificate=yes;LoginTimeout=2;", log },
+      { attempts: 4, firstDelayMs: 5000, maxDelayMs: 12000, wait: async (ms) => waits.push(ms) }
+    )
+  );
+  assert.deepEqual(waits, [5000, 10000, 12000], "three pauses between four tries, capped");
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /try 1 of 4/);
+  // Without SQL Server it opens the file store on the first try.
+  const ok = await store.initWithRetry({ connectionString: "", log }, { wait: async () => assert.fail("no retry needed") });
+  assert.equal(ok.storage, "file");
+});

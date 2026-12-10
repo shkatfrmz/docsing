@@ -455,6 +455,7 @@ async function drawCertificate(pdf, kit, envelope, originalHash, verify) {
 }
 
 const COPY_GREEN = rgb(0.06, 0.49, 0.06);
+const WATERMARK_GRAY = rgb(0.45, 0.45, 0.45);
 
 /**
  * Makes the copy sent to someone who asked for one: the signed PDF with a
@@ -486,8 +487,8 @@ async function stampVerifiedCopy(inputPath, outputPath, { issuedTo, issuedAt, re
       ...geo.toPage(sx, sy),
       size: wmSize,
       font: mark,
-      color: COPY_GREEN,
-      opacity: 0.07,
+      color: WATERMARK_GRAY,
+      opacity: 0.12,
       rotate: degrees(angle + (tilt * 180) / Math.PI),
     });
 

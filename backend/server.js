@@ -1,11 +1,13 @@
 const express = require("express");
+const compression = require("compression");
 const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const { randomUUID: uuid } = require("crypto");
 const store = require("./store");
-const { stampEnvelope, createSampleContract, inspectPdf, sha256 } = require("./pdf");
+const { createStorage } = require("./storage");
+const { stampEnvelope, createSampleContract, inspectPdf, sha256, rotatePages, rotateField } = require("./pdf");
 const verification = require("./verify");
 const { requestEmail, completedEmail, reminderEmail, declinedEmail, voidedEmail, ccEmail } = require("./mail");
 const smtp = require("./smtp");
@@ -39,7 +41,14 @@ loadEnvFile();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
-const UPLOADS = process.env.DOCYSIGN_UPLOADS_DIR || path.join(__dirname, "uploads");
+// The folder for PDF files: DOCYSIGN_UPLOADS_DIR, else Admin > File storage,
+// else backend/uploads. Looked up each time, so a move takes effect at once.
+const storage = createStorage({
+  store,
+  defaultDir: path.join(__dirname, "uploads"),
+  envDir: process.env.DOCYSIGN_UPLOADS_DIR || "",
+});
+const uploadsDir = () => storage.ensure();
 const FRONTEND_DIST = path.join(__dirname, "..", "frontend", "dist");
 // Public address of the app, used for links in emails. When unset, the
 // address the sender was using when they sent the envelope is used instead.
@@ -52,7 +61,6 @@ function appUrl() {
 }
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-if (!fs.existsSync(UPLOADS)) fs.mkdirSync(UPLOADS, { recursive: true });
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -81,7 +89,7 @@ function decodeFileName(name) {
 
 const upload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, UPLOADS),
+    destination: (_req, _file, cb) => cb(null, storage.ensure()),
     filename: (_req, _file, cb) => cb(null, `${uuid()}.pdf`),
   }),
   fileFilter: (_req, file, cb) => {
@@ -99,6 +107,9 @@ const upload = multer({
 app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
 app.disable("x-powered-by");
 app.use(cors());
+// Text responses (the app's scripts, styles and API answers) go out
+// compressed: the PDF viewer's script alone shrinks from 1.4 MB to ~400 KB.
+app.use(compression());
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -115,7 +126,7 @@ function wrap(handler) {
 
 function removeUpload(name) {
   if (!name) return;
-  const target = path.join(UPLOADS, path.basename(name));
+  const target = path.join(uploadsDir(), path.basename(name));
   fs.rm(target, { force: true }, () => {});
 }
 
@@ -414,7 +425,7 @@ async function notifyCompleted(req, env) {
   const origin = appOrigin(req, env);
   const { owner, recipients } = envelopeParties(env);
   store.addMail(recipients.map((recipient) => completedEmail({ recipient, envelope: env, origin })));
-  const pdfPath = env.signedFile ? path.join(UPLOADS, env.signedFile) : null;
+  const pdfPath = env.signedFile ? path.join(uploadsDir(), env.signedFile) : null;
   return deliver(
     env,
     `Emailed the completed PDF to ${recipients.map((r) => r.email).join(", ")}`,
@@ -802,6 +813,19 @@ function verifyOrigin(req, env) {
   return cleanOrigin(store.getSiteSettings().verifyUrl) || appOrigin(req, env);
 }
 
+// Admin > File storage: where the PDF files are kept on this machine.
+app.get("/api/settings/storage", auth, requireAdmin, (_req, res) => {
+  res.json(storage.status());
+});
+
+// Moves every PDF file to another folder, then uses that folder.
+app.put("/api/settings/storage", auth, requireAdmin, (req, res) => {
+  const body = req.body || {};
+  const result = storage.moveTo(body.folder, { removeOld: body.removeOld === true });
+  console.log(`DocySign files moved by ${req.user.email}: ${result.previousFolder} -> ${result.folder} (${result.moved} files, ${result.removed} removed from the old folder)`);
+  res.json(result);
+});
+
 app.get("/api/settings/site", auth, requireAdmin, (_req, res) => {
   res.json(siteView());
 });
@@ -1033,8 +1057,8 @@ app.get("/api/envelopes/:id/file", auth, (req, res) => {
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
   const filePath = env.status === "completed" && env.signedFile
-    ? path.join(UPLOADS, env.signedFile)
-    : path.join(UPLOADS, env.file);
+    ? path.join(uploadsDir(), env.signedFile)
+    : path.join(uploadsDir(), env.file);
   sendPdf(res, filePath);
 });
 
@@ -1042,8 +1066,41 @@ app.get("/api/envelopes/:id/original", auth, (req, res) => {
   const env = store.getEnvelope(req.params.id);
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
-  sendPdf(res, path.join(UPLOADS, env.file));
+  sendPdf(res, path.join(uploadsDir(), env.file));
 });
+
+// Turns pages of a draft, e.g. a landscape page that shows sideways. Fields
+// already on those pages move with them. Body: { page } (1-based; leave it
+// out for every page) and { by } (90 clockwise, -90 anticlockwise, or 180).
+app.post("/api/envelopes/:id/rotate", auth, wrap(async (req, res) => {
+  const env = store.getEnvelope(req.params.id);
+  if (!env) return res.status(404).json({ error: "Envelope not found" });
+  if (env.ownerId !== req.user.id) return res.status(403).json({ error: "Not allowed" });
+  if (env.status !== "draft") return res.status(400).json({ error: "Only pages of a draft can be turned." });
+  const by = Number(req.body && req.body.by);
+  if (![90, -90, 180, 270].includes(by)) return res.status(400).json({ error: "Turn pages by 90, -90 or 180 degrees." });
+  const page = req.body && req.body.page != null ? Number(req.body.page) : null;
+  if (page !== null && !(Number.isInteger(page) && page >= 1)) return res.status(400).json({ error: "Invalid page number." });
+  const next = `${uuid()}.pdf`;
+  let turned;
+  try {
+    turned = await rotatePages(path.join(uploadsDir(), env.file), path.join(uploadsDir(), next), page ? [page] : [], by);
+  } catch (err) {
+    removeUpload(next);
+    return res.status(400).json({ error: `The pages could not be turned: ${err.message}` });
+  }
+  if (!turned.length) {
+    removeUpload(next);
+    return res.status(400).json({ error: "The document has no such page." });
+  }
+  const previous = env.file;
+  env.file = next;
+  env.fields = (env.fields || []).map((f) => (turned.includes(f.page) ? rotateField(f, by) : f));
+  env.updatedAt = new Date().toISOString();
+  store.saveEnvelope(env);
+  removeUpload(previous);
+  res.json({ file: env.file, fields: env.fields, turned });
+}));
 
 function downloadName(env) {
   const base = String(env.title || "document").replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "document";
@@ -1055,7 +1112,7 @@ app.get("/api/envelopes/:id/download", auth, (req, res) => {
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
   const fileName = env.status === "completed" && env.signedFile ? env.signedFile : env.file;
-  const filePath = path.join(UPLOADS, fileName);
+  const filePath = path.join(uploadsDir(), fileName);
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: "File missing" });
   res.download(filePath, downloadName(env));
 });
@@ -1063,7 +1120,7 @@ app.get("/api/envelopes/:id/download", auth, (req, res) => {
 function copyPdf(filename) {
   const ext = path.extname(filename) || ".pdf";
   const next = `${uuid()}${ext}`;
-  fs.copyFileSync(path.join(UPLOADS, filename), path.join(UPLOADS, next));
+  fs.copyFileSync(path.join(uploadsDir(), filename), path.join(uploadsDir(), next));
   return next;
 }
 
@@ -1100,7 +1157,7 @@ function newEnvelope(req, { title, file, fileName, message }) {
 app.post("/api/envelopes/sample", auth, wrap(async (req, res) => {
   const bytes = await createSampleContract();
   const filename = `${uuid()}.pdf`;
-  fs.writeFileSync(path.join(UPLOADS, filename), bytes);
+  fs.writeFileSync(path.join(uploadsDir(), filename), bytes);
   const envelope = newEnvelope(req, {
     title: "Mutual Non-Disclosure Agreement",
     file: filename,
@@ -1524,7 +1581,7 @@ app.get("/api/sign/:token/file", (req, res) => {
   if (!found || found.envelope.status === "draft") {
     return res.status(404).json({ error: "Signing link is invalid" });
   }
-  sendPdf(res, path.join(UPLOADS, signingFile(found.envelope)));
+  sendPdf(res, path.join(uploadsDir(), signingFile(found.envelope)));
 });
 
 app.get("/api/sign/:token/download", (req, res) => {
@@ -1533,7 +1590,7 @@ app.get("/api/sign/:token/download", (req, res) => {
     return res.status(404).json({ error: "Signing link is invalid" });
   }
   const env = found.envelope;
-  const filePath = path.join(UPLOADS, signingFile(env));
+  const filePath = path.join(uploadsDir(), signingFile(env));
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: "File missing" });
   res.download(filePath, downloadName(env));
 });
@@ -1683,8 +1740,8 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     const code = verification.newCode();
     const verifyUrl = `${verifyOrigin(req, envelope)}/verify/${code}`;
     try {
-      const signedPath = path.join(UPLOADS, envelope.signedFile);
-      await stampEnvelope(envelope, path.join(UPLOADS, envelope.file), signedPath, { url: verifyUrl, code });
+      const signedPath = path.join(uploadsDir(), envelope.signedFile);
+      await stampEnvelope(envelope, path.join(uploadsDir(), envelope.file), signedPath, { url: verifyUrl, code });
       envelope.verify = { code, createdAt: new Date().toISOString(), hash: sha256(fs.readFileSync(signedPath)), requests: [] };
     } catch (err) {
       // Nothing has been saved yet, so the envelope is still waiting on this
@@ -1718,7 +1775,7 @@ verification.register(app, {
   appOrigin,
   verifyOrigin,
   activeSmtp,
-  uploadsDir: UPLOADS,
+  uploadsDir,
   httpError,
 });
 
@@ -1729,6 +1786,9 @@ app.use("/api", (_req, res) => {
 // In production the built frontend is served from here too, so one process
 // and one port run the whole app.
 if (fs.existsSync(path.join(FRONTEND_DIST, "index.html"))) {
+  // Built files carry a hash of their content in the name, so a new build
+  // gets new names and browsers can keep these for a year.
+  app.use("/assets", express.static(path.join(FRONTEND_DIST, "assets"), { maxAge: "365d", immutable: true, fallthrough: false }));
   app.use(express.static(FRONTEND_DIST, { index: false, maxAge: "1h" }));
   app.get("*", (_req, res) => {
     res.setHeader("Cache-Control", "no-cache");
@@ -1756,11 +1816,13 @@ app.use((err, req, res, _next) => {
 
 async function start() {
   try {
-    const storage = await store.initWithRetry();
+    const opened = await store.initWithRetry();
+    storage.ensure();
+    console.log(`DocySign files: ${storage.current()}`);
     console.log(
-      storage.storage === "sql"
+      opened.storage === "sql"
         ? "DocySign data: SQL Server (DOCYSIGN_SQL_CONNECTION)"
-        : `DocySign data: ${storage.file}`
+        : `DocySign data: ${opened.file}`
     );
   } catch (err) {
     console.error(`Could not open the DocySign data: ${err.message}`);

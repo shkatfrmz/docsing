@@ -68,6 +68,8 @@ export default function Prepare() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
+  const [docVersion, setDocVersion] = useState(0);
+  const [turning, setTurning] = useState(false);
   // What the server last stored, to tell whether there are unsaved changes.
   const savedPayload = useRef("");
 
@@ -265,6 +267,25 @@ export default function Prepare() {
     setPlacing(null);
     setStep(next);
     window.scrollTo(0, 0);
+  }
+
+  // Turns a page (or every page) so sideways content reads upright before
+  // fields go on it. Fields already placed move with their page.
+  async function turnPages(page, by) {
+    setError("");
+    setTurning(true);
+    try {
+      if (dirty) await persist();
+      const res = await api.rotate(id, { page, by });
+      setFields(res.fields || []);
+      setActiveId(null);
+      savedPayload.current = "";
+      setDocVersion((v) => v + 1);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setTurning(false);
+    }
   }
 
   async function saveDraft() {
@@ -548,13 +569,28 @@ export default function Prepare() {
           <main className="prep-doc">
             <div className="prep-doc-meta">
               <span>{fields.length} {fields.length === 1 ? "field" : "fields"} placed</span>
+              <span className="prep-turn-all">
+                Text sideways?
+                <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(null, 90)} title="Turn every page a quarter turn clockwise">
+                  ⟳ Rotate all pages
+                </button>
+              </span>
               <span>Drag to move · corner to resize · Delete to remove</span>
             </div>
             <PdfViewer
-              src={`/api/envelopes/${id}/original`}
+              src={`/api/envelopes/${id}/original?v=${docVersion}`}
               fields={fields}
               activeId={activeId}
               interactive
+              pageTools={(page) => (
+                <>
+                  <span>Page {page}</span>
+                  <span className="pdf-page-tools-buttons">
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(page, -90)} title="Turn this page anticlockwise" aria-label={`Rotate page ${page} anticlockwise`}>⟲</button>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(page, 90)} title="Turn this page clockwise" aria-label={`Rotate page ${page} clockwise`}>⟳ Rotate</button>
+                  </span>
+                </>
+              )}
               placing={!!placing}
               onSelect={(f) => setActiveId(f.id)}
               onMove={updateField}

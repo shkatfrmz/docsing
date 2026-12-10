@@ -14,6 +14,8 @@ const MIN_SIZE = 2; // smallest field size, in percent of the page
  *
  * With `interactive`, boxes can be dragged, resized from the corner handle
  * and removed; clicking the page calls `onPlace`.
+ *
+ * `pageTools(page)` adds controls above each page, such as rotate buttons.
  */
 export default function PdfViewer({
   src,
@@ -30,6 +32,7 @@ export default function PdfViewer({
   nextId,
   colorFor,
   onDropField,
+  pageTools,
 }) {
   const [pages, setPages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -155,8 +158,9 @@ export default function PdfViewer({
   return (
     <div className={`pdf-wrap ${placing ? "placing" : ""}`}>
       {pages.map((p) => (
+        <div key={p.page} className="pdf-page-block">
+        {pageTools && <div className="pdf-page-tools" style={{ width: p.width }}>{pageTools(p.page)}</div>}
         <div
-          key={p.page}
           className="pdf-page"
           style={{ width: p.width, aspectRatio: `${p.width} / ${p.height}` }}
           onClick={(e) => handleClick(e, p.page)}
@@ -230,6 +234,7 @@ export default function PdfViewer({
               </div>
               );
             })}
+        </div>
         </div>
       ))}
       {loading && <div className="hint">Rendering more pages…</div>}

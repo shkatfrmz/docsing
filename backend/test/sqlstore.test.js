@@ -109,6 +109,18 @@ test("a caller changing what it read does not change the saved data", { skip }, 
   users.push({ id: "ghost" });
   assert.equal(store.listUsers().length, 2);
   assert.equal(store.getUserByEmail("huda@corp.example").role, "admin");
+  // Lookups hand out their own copy, never the data kept in memory.
+  const user = store.getUserByEmail("huda@corp.example");
+  user.role = "user";
+  user.name = "Changed";
+  assert.equal(store.getUserByEmail("huda@corp.example").role, "admin");
+  const [first] = store.listEnvelopes();
+  if (first) {
+    first.title = "Changed";
+    first.signers.push({ token: "ghost" });
+    assert.notEqual(store.getEnvelope(first.id).title, "Changed");
+    assert.equal(store.getByToken("ghost"), null);
+  }
 });
 
 test("a record that cannot be saved is refused without changing anything", { skip }, async () => {

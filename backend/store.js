@@ -70,6 +70,23 @@ function read() {
   return data;
 }
 
+/**
+ * The data for looking something up, without copying all of it: with SQL
+ * Server that's the data in memory, which must not be changed, so lookups
+ * return their own copy of just what they found (own()). Copying everything
+ * on each lookup took ~50 ms with ten thousand directory users.
+ */
+function peek() {
+  if (!sqlStore || !memory) return read();
+  for (const key of ["users", "sessions", "envelopes", "mail", "contacts", "templates"]) {
+    if (!Array.isArray(memory[key])) memory[key] = [];
+  }
+  return memory;
+}
+function own(value) {
+  return sqlStore && value != null && typeof value === "object" ? structuredClone(value) : value;
+}
+
 // Write to a temp file and rename it into place, so a crash mid-write leaves
 // the previous database intact instead of a half-written one.
 function write(data, skipEnsure) {
@@ -136,16 +153,16 @@ function isAdmin(user) {
 }
 
 function listUsers() {
-  return read().users.map(publicUser);
+  return peek().users.map(publicUser);
 }
 
 function getUser(id) {
-  return read().users.find((u) => u.id === id) || null;
+  return own(peek().users.find((u) => u.id === id) || null);
 }
 
 function getUserByEmail(email) {
   const key = String(email || "").trim().toLowerCase();
-  return read().users.find((u) => u.email === key) || null;
+  return own(peek().users.find((u) => u.email === key) || null);
 }
 
 function createUser({ name, email, password, role, signature }) {
@@ -175,7 +192,7 @@ function createUser({ name, email, password, role, signature }) {
 }
 
 function countUsers() {
-  return read().users.length;
+  return peek().users.length;
 }
 
 /**
@@ -331,7 +348,7 @@ function syncDirectoryUsers(people) {
 }
 
 function getDirectorySync() {
-  return read().directorySync || null;
+  return own(peek().directorySync || null);
 }
 
 // Records a sync that failed, keeping the time of the last one that worked.
@@ -350,7 +367,7 @@ function saveDirectorySyncError(message) {
 
 // Site-wide options set in Admin, such as the public address used in links.
 function getSiteSettings() {
-  return read().site || {};
+  return own(peek().site || {});
 }
 
 function saveSiteSettings(patch) {
@@ -364,8 +381,23 @@ function saveSiteSettings(patch) {
 }
 
 // HTTPS certificate options (the files themselves are kept on disk).
+// Where uploaded and signed PDFs are kept: { uploadsDir }.
+function getStorageSettings() {
+  return own(peek().storage || {});
+}
+
+function saveStorageSettings(patch) {
+  const data = read();
+  const next = { ...(data.storage || {}), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === "" || next[key] == null) delete next[key];
+  if (Object.keys(next).length) data.storage = next;
+  else delete data.storage;
+  write(data);
+  return data.storage || {};
+}
+
 function getCertificateSettings() {
-  return read().certificate || null;
+  return own(peek().certificate || null);
 }
 
 function saveCertificateSettings(settings) {
@@ -377,7 +409,7 @@ function saveCertificateSettings(settings) {
 }
 
 function getAuthSettings() {
-  return read().auth || null;
+  return own(peek().auth || null);
 }
 
 function saveAuthSettings(settings) {
@@ -518,9 +550,9 @@ function createSession(userId) {
 
 function getSession(token) {
   if (!token) return null;
-  const session = read().sessions.find((s) => s.token === token);
+  const session = peek().sessions.find((s) => s.token === token);
   if (!session || sessionExpired(session)) return null;
-  return session;
+  return own(session);
 }
 
 function deleteSession(token) {
@@ -537,20 +569,22 @@ function deleteUserSessions(userId, keepToken) {
 }
 
 function listEnvelopes() {
-  return read().envelopes.sort(
+  return own(peek().envelopes.slice().sort(
     (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)
-  );
+  ));
 }
 
 function getEnvelope(id) {
-  return read().envelopes.find((e) => e.id === id) || null;
+  return own(peek().envelopes.find((e) => e.id === id) || null);
 }
 
 function getByToken(token) {
-  const data = read();
-  for (const env of data.envelopes) {
-    const signer = env.signers.find((s) => s.token === token);
-    if (signer) return { envelope: env, signer };
+  for (const found of peek().envelopes) {
+    const index = found.signers.findIndex((s) => s.token === token);
+    if (index >= 0) {
+      const envelope = own(found);
+      return { envelope, signer: envelope.signers[index] };
+    }
   }
   return null;
 }
@@ -579,17 +613,17 @@ function addMail(messages) {
 
 function listMail(email) {
   const key = String(email || "").toLowerCase();
-  return read()
+  return own(peek()
     .mail.filter((m) => m.to === key)
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
 }
 
 function listMailAll() {
-  return read().mail;
+  return own(peek().mail);
 }
 
 function getMail(id) {
-  return read().mail.find((m) => m.id === id) || null;
+  return own(peek().mail.find((m) => m.id === id) || null);
 }
 
 function markMailRead(id) {
@@ -601,7 +635,7 @@ function markMailRead(id) {
 }
 
 function getSmtp() {
-  return read().smtp || null;
+  return own(peek().smtp || null);
 }
 
 function saveSmtp(settings) {
@@ -632,9 +666,9 @@ function saveSmtp(settings) {
 }
 
 function listContacts(userId) {
-  return read()
+  return own(peek()
     .contacts.filter((c) => c.ownerId === userId)
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name)));
 }
 
 function createContact(userId, { name, email, company }) {
@@ -675,13 +709,13 @@ function deleteContact(userId, id) {
 }
 
 function listTemplates(userId) {
-  return read()
+  return own(peek()
     .templates.filter((t) => t.ownerId === userId)
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)));
 }
 
 function getTemplate(id) {
-  return read().templates.find((t) => t.id === id) || null;
+  return own(peek().templates.find((t) => t.id === id) || null);
 }
 
 function saveTemplate(template) {
@@ -806,6 +840,8 @@ module.exports = {
   getCertificateSettings,
   saveCertificateSettings,
   getSiteSettings,
+  getStorageSettings,
+  saveStorageSettings,
   saveSiteSettings,
   listEnvelopes,
   getEnvelope,

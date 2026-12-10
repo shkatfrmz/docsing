@@ -2218,3 +2218,16 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 .verify-panel-code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 18px; font-weight: 600; letter-spacing: 1px; }
 .verify-panel .person-actions .btn { text-decoration: none; }
 .verify-again { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hairline); }
+
+/* Rotate controls above each page in the Fields step. */
+.pdf-page-block { margin: 0 auto 18px; max-width: 100%; }
+.pdf-page-block .pdf-page { margin-bottom: 0; }
+.pdf-page-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 auto 6px; max-width: 100%; font-size: 12px; color: var(--muted); }
+.pdf-page-tools-buttons { display: flex; gap: 6px; }
+.prep-turn-all { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Admin > File storage */
+.storage-facts { display: grid; grid-template-columns: 130px 1fr; gap: 6px 16px; margin: 0 0 16px; font-size: 14px; }
+.storage-facts dt { color: var(--muted); }
+.storage-facts dd { margin: 0; word-break: break-all; }
+.storage-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

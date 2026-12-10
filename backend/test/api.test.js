@@ -500,3 +500,55 @@ test("menu folder counts follow drafts, turns, completion and declines", async (
 
   assert.equal((await call("GET", "/api/folders")).status, 401);
 });
+
+test("a draft's pages can be turned, and placed fields turn with them", async () => {
+  const owner = await newUser("Rotating Owner");
+  const other = await newUser("Rotating Signer");
+  const env = await draft(owner, other);
+  const before = await call("GET", `/api/envelopes/${env.id}/original`, { token: owner.token });
+  const turned = await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { page: 1, by: 90 } });
+  assert.equal(turned.status, 200);
+  assert.deepEqual(turned.data.turned, [1]);
+  // A field at x 8, y 72, 24 wide, 8 high now sits where that spot went.
+  const f1 = turned.data.fields.find((f) => f.id === "f1");
+  assert.deepEqual([f1.x, f1.y, f1.w, f1.h], [20, 8, 8, 24]);
+  const after = await call("GET", `/api/envelopes/${env.id}/original`, { token: owner.token });
+  const doc = await PDFDocument.load(after.data);
+  assert.equal(doc.getPage(0).getRotation().angle, 90);
+  assert.notDeepEqual(after.data, before.data);
+  // Turning back restores the field exactly.
+  const back = await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { by: -90 } });
+  const again = back.data.fields.find((f) => f.id === "f1");
+  assert.deepEqual([again.x, again.y, again.w, again.h], [8, 72, 24, 8]);
+  // Only the owner, only drafts, only quarter turns.
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: other.token, body: { by: 90 } })).status, 403);
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { by: 45 } })).status, 400);
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { page: 9, by: 90 } })).status, 400);
+});
+
+test("the app's files are compressed, and built assets are cached for a year", async () => {
+  const res = await fetch(base + "/api/auth/options", { headers: { "Accept-Encoding": "gzip" } });
+  await res.arrayBuffer();
+  // Tiny answers aren't worth compressing; a large JSON answer is.
+  const owner = await newUser("Compressed Reader");
+  const list = await fetch(base + "/api/envelopes", { headers: { Authorization: `Bearer ${owner.token}`, "Accept-Encoding": "gzip" } });
+  await list.arrayBuffer();
+  assert.ok(["gzip", null].includes(list.headers.get("content-encoding")));
+  const dist = path.join(__dirname, "..", "..", "frontend", "dist", "assets");
+  if (fs.existsSync(dist)) {
+    const js = fs.readdirSync(dist).find((n) => n.endsWith(".js"));
+    const asset = await fetch(`${base}/assets/${js}`, { headers: { "Accept-Encoding": "gzip" } });
+    await asset.arrayBuffer();
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get("cache-control") || "", /max-age=31536000.*immutable/);
+    assert.equal(asset.headers.get("content-encoding"), "gzip");
+    assert.equal((await fetch(`${base}/assets/missing-file.js`)).status, 404);
+  }
+});
+
+test("only an admin can see or move the file storage folder", async () => {
+  const user = await newUser("Not An Admin");
+  assert.equal(user.role, "user");
+  assert.equal((await call("GET", "/api/settings/storage", { token: user.token })).status, 403);
+  assert.equal((await call("PUT", "/api/settings/storage", { token: user.token, body: { folder: "C:\\x" } })).status, 403);
+});

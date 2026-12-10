@@ -614,4 +614,42 @@ async function createSampleContract() {
   return Buffer.from(await pdf.save());
 }
 
-module.exports = { stampEnvelope, stampVerifiedCopy, createSampleContract, inspectPdf, sha256 };
+/**
+ * Turns pages of a PDF by `by` degrees clockwise (90, 180 or 270) by
+ * changing their /Rotate entry, the way PDF viewers rotate a page. The page
+ * content isn't touched. `pages` lists 1-based page numbers; empty means all.
+ * Returns the page numbers that were turned.
+ */
+async function rotatePages(inputPath, outputPath, pages, by) {
+  const turn = ((Number(by) % 360) + 360) % 360;
+  if (![90, 180, 270].includes(turn)) throw new Error("Pages turn by 90, 180 or 270 degrees.");
+  const pdf = await PDFDocument.load(fs.readFileSync(inputPath), { ignoreEncryption: true });
+  const all = pdf.getPages();
+  const wanted = pages && pages.length ? pages : all.map((_p, i) => i + 1);
+  const turned = [];
+  for (const n of wanted) {
+    const page = all[n - 1];
+    if (!page) continue;
+    const now = ((page.getRotation().angle % 360) + 360) % 360;
+    page.setRotation(degrees((now + turn) % 360));
+    turned.push(n);
+  }
+  fs.writeFileSync(outputPath, await pdf.save());
+  return turned;
+}
+
+/**
+ * Where a field ends up when its page turns `by` degrees clockwise, so it
+ * stays over the same part of the page. Positions are percentages of the
+ * page as shown, so a quarter turn swaps width and height.
+ */
+function rotateField(field, by) {
+  const turn = ((Number(by) % 360) + 360) % 360;
+  const { x, y, w, h } = field;
+  if (turn === 90) return { ...field, x: 100 - (y + h), y: x, w: h, h: w };
+  if (turn === 270) return { ...field, x: y, y: 100 - (x + w), w: h, h: w };
+  if (turn === 180) return { ...field, x: 100 - (x + w), y: 100 - (y + h) };
+  return field;
+}
+
+module.exports = { stampEnvelope, stampVerifiedCopy, createSampleContract, inspectPdf, sha256, rotatePages, rotateField };

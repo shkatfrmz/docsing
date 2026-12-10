@@ -163,7 +163,7 @@ function register(app, deps) {
   }
 
   function signedFilePath(env) {
-    return env.signedFile ? path.join(uploadsDir, env.signedFile) : null;
+    return env.signedFile ? path.join(uploadsDir(), env.signedFile) : null;
   }
 
   function downloadName(env) {
@@ -174,7 +174,7 @@ function register(app, deps) {
   // requests approved before copies were stamped.
   function copyFilePath(env, r) {
     if (r.copyFile) {
-      const file = path.join(uploadsDir, r.copyFile);
+      const file = path.join(uploadsDir(), r.copyFile);
       if (fs.existsSync(file)) return file;
     }
     return signedFilePath(env);
@@ -236,7 +236,7 @@ function register(app, deps) {
     const copyFile = `${envId}-copy-${requestId}.pdf`;
     let copyHash = null;
     try {
-      copyHash = await stampVerifiedCopy(signedFilePath(current), path.join(uploadsDir, copyFile), {
+      copyHash = await stampVerifiedCopy(signedFilePath(current), path.join(uploadsDir(), copyFile), {
         issuedTo: pending.name,
         issuedAt,
         ref,
@@ -264,7 +264,7 @@ function register(app, deps) {
       return true;
     });
     if (!done || !done.result) {
-      if (copyHash) fs.rmSync(path.join(uploadsDir, copyFile), { force: true });
+      if (copyHash) fs.rmSync(path.join(uploadsDir(), copyFile), { force: true });
       return null;
     }
     return emailCopy(req, done.env, done.request, token, false);

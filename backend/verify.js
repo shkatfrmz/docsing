@@ -190,26 +190,30 @@ function register(app, deps) {
     const link = `${verifyOrigin(req, env)}/api/verify/download/${token}`;
     const page = verifyUrl(req, env, env.verify.code);
     const file = copyFilePath(env, r);
+    const owner = store.getUser(env.ownerId);
     const html = smtp.wrapHtml({
-      intro: again ? "Your copy again" : "Verified",
-      title: `“${escapeHtml(env.title)}” is genuine`,
+      intro: again ? "Your copy, sent again" : "Your copy",
+      title: `Your copy of “${escapeHtml(env.title)}”`,
       greeting: `Hello ${escapeHtml(r.name)},`,
-      body: `${again ? "Here is your verified copy again, as you asked. " : ""}DocySign checked this document: it was signed electronically through DocySign and has not been changed since. Your verified copy is attached, stamped with your name, and you can also download it with the button below for the next 7 days.`,
+      body: `${again ? "As you asked, here is your copy again. " : ""}You asked for a copy of this document on its {{BRAND}} page. It is attached, marked with your name. Everyone named below signed it electronically, and it has not been changed since. You can also download it from the link below for the next 7 days.`,
       details: [
         { label: "Document", value: escapeHtml(env.title) },
-        { label: "Status", value: "Verified · fully signed" },
         { label: "Completed", value: new Date(env.completedAt).toUTCString() },
-        { label: "Code", value: escapeHtml(env.verify.code) },
+        owner ? { label: "Sent by", value: escapeHtml(owner.name) } : null,
+        { label: "Document no.", value: escapeHtml(env.verify.code) },
         { label: "Copy ref", value: escapeHtml(r.copyRef || "") },
       ],
-      ctaLabel: "Download verified document",
+      ctaLabel: "Download your copy",
       ctaHref: link,
-      footer: `Lost it? Open ${escapeHtml(page)} and choose “Send my copy again” with this email address.`,
+      footer: `You received this because you asked for a copy at ${escapeHtml(page)}. If you lose it, open that page and choose “Send my copy again”.`,
     });
     const result = await send({
       to: r.email,
       toName: r.name,
-      subject: `${again ? "Your copy again" : "Verified"}: “${env.title}”`,
+      onBehalfOf: owner && owner.name,
+      replyTo: owner && owner.email,
+      replyToName: owner && owner.name,
+      subject: `Your copy of “${env.title}”${again ? " (sent again)" : ""}`,
       html,
       text: `“${env.title}” was verified by DocySign. Download your copy (valid 7 days): ${link}\nCheck it again: ${page}`,
       attachments: file && fs.existsSync(file) ? [{ filename: downloadName(env), path: file, contentType: "application/pdf" }] : [],
@@ -436,18 +440,18 @@ function register(app, deps) {
     const result = await send({
       to: email,
       toName: name,
-      subject: `Your DocySign verification code: ${code}`,
+      subject: `Your confirmation code is ${code}`,
       html: smtp.wrapHtml({
-        intro: "Confirm your email",
-        title: `Your code is ${code}`,
+        intro: "Confirm your email address",
+        title: `Your confirmation code is ${code}`,
         greeting: `Hello ${escapeHtml(name)},`,
-        body: `Enter this code on the DocySign verification page to request a verified copy of “${escapeHtml(env.title)}”. It works for 15 minutes.`,
-        details: [{ label: "Code", value: `<strong style="font-size:22px;letter-spacing:4px">${code}</strong>` }],
+        body: `You asked for a copy of “${escapeHtml(env.title)}”. To confirm this is your email address, type the code above on the page where you asked. It works for 15 minutes. There is no link to click.`,
+        details: [],
         ctaLabel: "",
         ctaHref: "",
-        footer: "If you didn't ask for this, you can ignore this email.",
+        footer: "If you didn't ask for a copy, ignore this email. Nothing happens without the code.",
       }),
-      text: `Your DocySign verification code is ${code}. It works for 15 minutes.`,
+      text: `Your confirmation code is ${code}. It works for 15 minutes.`,
     });
     if (!result.sent) {
       return res.status(502).json({ error: "The code could not be emailed. Check the address, or try again later." });

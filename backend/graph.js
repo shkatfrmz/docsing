@@ -76,11 +76,13 @@ async function getToken(settings) {
   return data.access_token;
 }
 
-function buildMessage(settings, { to, toName, subject, html }) {
+function buildMessage(settings, { to, toName, subject, html, replyTo, replyToName }) {
   return {
     subject: String(subject || "").replace(/[\r\n]+/g, " "),
     body: { contentType: "HTML", content: html },
     toRecipients: [{ emailAddress: { address: to, ...(toName ? { name: toName } : {}) } }],
+    // Replies go to the person behind the email, not the sending mailbox.
+    ...(replyTo ? { replyTo: [{ emailAddress: { address: replyTo, ...(replyToName ? { name: replyToName } : {}) } }] } : {}),
   };
 }
 

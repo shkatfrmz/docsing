@@ -105,8 +105,8 @@ async function completed(owner, extra = {}) {
 }
 
 function lastCodeFor(email) {
-  const msg = [...received].reverse().find((m) => m.to.includes(email) && /verification code: \d{6}/.test(m.raw));
-  return msg && msg.raw.match(/verification code: (\d{6})/)[1];
+  const msg = [...received].reverse().find((m) => m.to.includes(email) && /confirmation code is \d{6}/.test(m.raw));
+  return msg && msg.raw.match(/confirmation code is (\d{6})/)[1];
 }
 
 test("codes are read however they are typed, emails are masked", () => {

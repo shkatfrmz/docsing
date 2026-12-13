@@ -6,6 +6,8 @@ import DownloadButton from "../components/DownloadButton.jsx";
 import Icon from "../components/Icon.jsx";
 import { StatusPill, envelopeStatus, shortDate } from "../lib/status.jsx";
 import { folderById } from "../lib/folders.js";
+import BatchSign from "../components/BatchSign.jsx";
+import { groupBySubject, groupLabel, needsOwnSigning, subjectKey } from "../lib/batch.js";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -24,6 +26,13 @@ function recipientsText(env) {
   if (!env.signers.length) return "No recipients yet";
   const names = env.signers.map((s) => s.name || s.email);
   return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ");
+}
+
+// " · from Ali Hassan, Sara Owner +2", for a stack of documents.
+function senders(group) {
+  const names = [...new Set(group.map((env) => env.senderName).filter(Boolean))];
+  if (!names.length) return "";
+  return ` · from ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}`;
 }
 
 function progressText(env) {
@@ -48,6 +57,9 @@ export default function Dashboard() {
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
   const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState(() => new Set());
+  const [openGroups, setOpenGroups] = useState(() => new Set());
+  const [batch, setBatch] = useState(null);
 
   async function refresh() {
     try {
@@ -106,6 +118,51 @@ export default function Dashboard() {
   const email = user.email.toLowerCase();
   const all = list || [];
   const toSign = inbox.filter((env) => myPending(env, email));
+  const signable = toSign.map((env) => {
+    const me = myPending(env, email);
+    return { ...env, me, own: needsOwnSigning(env, me) };
+  });
+  const canBatch = signable.filter((env) => !env.own);
+  const chosen = canBatch.filter((env) => picked.has(env.id));
+
+  function togglePick(ids, on) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) on ? next.add(id) : next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleGroup(key) {
+    setOpenGroups((prev) => {
+      const next = new Set(prev);
+      next.has(key) ? next.delete(key) : next.add(key);
+      return next;
+    });
+  }
+
+  function signRow(env, { nested = false } = {}) {
+    return (
+      <div key={env.id} className={`action-row${nested ? " action-row-nested" : ""}`}>
+        <input
+          type="checkbox"
+          className="action-pick"
+          aria-label={`Select ${env.title}`}
+          disabled={!!env.own}
+          checked={!env.own && picked.has(env.id)}
+          onChange={(e) => togglePick([env.id], e.target.checked)}
+        />
+        <div className="action-row-text">
+          <strong>{env.title}</strong>
+          <span>
+            Updated {shortDate(env.updatedAt)}{env.expiresAt ? ` · expires ${shortDate(env.expiresAt)}` : ""}
+            {env.own ? ` · ${env.own}, sign it on its own` : ""}
+          </span>
+        </div>
+        <Link className={`btn btn-sm ${nested ? "btn-ghost" : "btn-primary"}`} to={`/sign/${env.me.token}`}>Sign</Link>
+      </div>
+    );
+  }
   const waiting = all.filter((env) => env.status === "sent");
   const expiring = waiting.filter((env) => env.expiresAt && new Date(env.expiresAt).getTime() - Date.now() < WEEK_MS);
 
@@ -300,20 +357,76 @@ export default function Dashboard() {
 
           {toSign.length > 0 && (
             <section className="panel">
-              <h2 className="panel-title">Needs your signature</h2>
-              {toSign.map((env) => {
-                const me = myPending(env, email);
+              <div className="panel-head">
+                <h2 className="panel-title">Needs your signature</h2>
+                {canBatch.length > 1 && (
+                  <div className="panel-head-actions">
+                    <label className="check-label">
+                      <input
+                        type="checkbox"
+                        checked={chosen.length === canBatch.length}
+                        onChange={(e) => togglePick(canBatch.map((env) => env.id), e.target.checked)}
+                      />
+                      Select all
+                    </label>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={!chosen.length} onClick={() => setBatch(chosen)}>
+                      Sign selected{chosen.length ? ` (${chosen.length})` : ""}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {groupBySubject(signable).map((group) => {
+                if (group.length === 1) return signRow(group[0]);
+                const key = subjectKey(group[0]);
+                const open = openGroups.has(key);
+                const ready = group.filter((env) => !env.own);
+                const allPicked = ready.length > 0 && ready.every((env) => picked.has(env.id));
                 return (
-                  <div key={env.id} className="action-row">
-                    <div className="action-row-text">
-                      <strong>{env.title}</strong>
-                      <span>Updated {shortDate(env.updatedAt)}{env.expiresAt ? ` · expires ${shortDate(env.expiresAt)}` : ""}</span>
+                  <div key={key} className={`action-stack${open ? " open" : ""}`}>
+                    <div className="action-row action-stack-head">
+                      <input
+                        type="checkbox"
+                        className="action-pick"
+                        aria-label={`Select all ${group.length} ${groupLabel(group)} documents`}
+                        disabled={!ready.length}
+                        checked={allPicked}
+                        onChange={(e) => togglePick(ready.map((env) => env.id), e.target.checked)}
+                      />
+                      <button type="button" className="action-stack-toggle" aria-expanded={open} onClick={() => toggleGroup(key)}>
+                        <span className="action-stack-count">{group.length}</span>
+                        <span className="action-row-text">
+                          <strong>{groupLabel(group)}</strong>
+                          <span>{group.length} documents{senders(group)}</span>
+                        </span>
+                        <Icon name="chevronDown" size={16} />
+                      </button>
+                      {ready.length > 0 && (
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => setBatch(ready)}>
+                          Sign all{ready.length < group.length ? ` ${ready.length}` : ""}
+                        </button>
+                      )}
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => toggleGroup(key)}>
+                        {open ? "Hide" : "Sign one by one"}
+                      </button>
                     </div>
-                    <Link className="btn btn-primary btn-sm" to={`/sign/${me.token}`}>Sign</Link>
+                    {open && group.map((env) => signRow(env, { nested: true }))}
                   </div>
                 );
               })}
             </section>
+          )}
+
+          {batch && (
+            <BatchSign
+              items={batch}
+              user={user}
+              onClose={() => setBatch(null)}
+              onDone={() => {
+                setBatch(null);
+                setPicked(new Set());
+                refresh();
+              }}
+            />
           )}
 
           <section className="panel">

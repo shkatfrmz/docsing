@@ -273,6 +273,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ values }),
     }),
+  signBatch: (body) =>
+    request("/api/sign-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   decline: (token, reason) =>
     request(`/api/sign/${token}/decline`, {
       method: "POST",

@@ -722,7 +722,11 @@ app.get("/api/inbox", auth, (req, res) => {
       e.status !== "draft" &&
       e.signers.some((s) => s.email.toLowerCase() === email)
     );
-  res.json(items.map((e) => publicEnvelope(e, { viewerEmail: email })));
+  // The sender's name lets Home group documents whose titles differ only by it.
+  res.json(items.map((e) => {
+    const owner = store.getUser(e.ownerId);
+    return { ...publicEnvelope(e, { viewerEmail: email }), senderName: owner ? owner.name : "" };
+  }));
 });
 
 app.get("/api/library", auth, (req, res) => {
@@ -1735,21 +1739,24 @@ function fieldValue(field, raw) {
   return value.slice(0, MAX_TEXT_VALUE);
 }
 
-app.post("/api/sign/:token", exclusive(async (req, res, found) => {
+// Records one recipient's signature and moves the envelope on: the next
+// signer's turn, or the signed PDF once everyone has signed. Returns the JSON
+// to send, or throws an error with a status. `how` is added to the audit line.
+async function signAs(req, found, values, how = "") {
   let { envelope } = found;
   const { signer } = found;
   const closed = closedReason(envelope, signer);
-  if (closed) return res.status(400).json({ error: closed });
+  if (closed) throw httpError(400, closed);
   const turn = currentSigner(envelope);
   if (envelope.signingOrder && turn && turn.id !== signer.id) {
-    return res.status(400).json({ error: `It is ${turn.name}'s turn to sign first` });
+    throw httpError(400, `It is ${turn.name}'s turn to sign first`);
   }
 
-  const submitted = req.body && req.body.values;
-  const values = submitted && typeof submitted === "object" && !Array.isArray(submitted) ? submitted : {};
-  for (const field of envelope.fields.filter((f) => f.signerId === signer.id)) {
-    field.value = fieldValue(field, values[field.id]);
-  }
+  // Check every value before changing anything, so a bad one leaves the
+  // envelope as it was.
+  const mine = envelope.fields.filter((f) => f.signerId === signer.id);
+  const checked = mine.map((field) => fieldValue(field, values[field.id]));
+  mine.forEach((field, i) => { field.value = checked[i]; });
 
   const client = clientInfo(req);
   signer.status = "signed";
@@ -1762,7 +1769,7 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
   addAudit(
     envelope,
     signer.name,
-    `${signer.role === "approver" ? "Approved the document" : "Signed the document"} (IP ${client.ip})`
+    `${signer.role === "approver" ? "Approved the document" : "Signed the document"}${how} (IP ${client.ip})`
   );
 
   const allDone = envelope.signers.every((s) => s.status === "signed");
@@ -1782,7 +1789,7 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
       // Nothing has been saved yet, so the envelope is still waiting on this
       // signer and they can try again.
       console.error(`Could not stamp envelope ${envelope.id}:`, err);
-      return res.status(500).json({ error: "The signed PDF could not be created: " + err.message });
+      throw httpError(500, "The signed PDF could not be created: " + err.message);
     }
   }
 
@@ -1793,12 +1800,91 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     const next = currentSigner(envelope);
     if (next) envelope = await notifySend(req, envelope, [next]);
   }
+  return { ok: true, completed: allDone, signerStatus: "signed" };
+}
 
-  res.json({
-    ok: true,
-    completed: allDone,
-    signerStatus: "signed",
-  });
+app.post("/api/sign/:token", exclusive(async (req, res, found) => {
+  const submitted = req.body && req.body.values;
+  const values = submitted && typeof submitted === "object" && !Array.isArray(submitted) ? submitted : {};
+  res.json(await signAs(req, found, values));
+}));
+
+// What a field gets when several documents are signed at once, or null when
+// the person has to fill it in themselves.
+function batchValue(field, { signature, initials, date, name }) {
+  if (field.type === "signature") return signature || null;
+  if (field.type === "initials") return initials || null;
+  if (field.type === "date") return date;
+  if (field.type === "name") return name;
+  if (field.type === "checkbox") return field.required ? null : "No";
+  return field.required ? null : "";
+}
+
+const MAX_BATCH = 50;
+
+// Signs several documents for the signed-in person in one go, with their
+// saved signature (or the one they adopt here). Documents that need more
+// than a signature, a date and a name are left for them to sign one by one.
+app.post("/api/sign-batch", auth, wrap(async (req, res) => {
+  const body = req.body || {};
+  const tokens = Array.isArray(body.tokens) ? [...new Set(body.tokens.map(String))] : [];
+  if (!tokens.length) return res.status(400).json({ error: "Choose at least one document" });
+  if (tokens.length > MAX_BATCH) return res.status(400).json({ error: `Sign at most ${MAX_BATCH} documents at a time` });
+  if (body.agree !== true) return res.status(400).json({ error: "Confirm you have reviewed the documents" });
+
+  const saved = store.getSignature(req.user.id);
+  const mark = (raw, fallback) => {
+    const v = typeof raw === "string" ? raw.trim() : "";
+    if (v && (v.length > MAX_IMAGE_VALUE || !IMAGE_VALUE.test(v))) throw httpError(400, "The signature could not be read. Draw or type it again.");
+    return v || fallback || "";
+  };
+  const fill = {
+    signature: mark(body.signature, saved.signature),
+    initials: mark(body.initials, saved.initials),
+    date: String(body.date || "").trim().slice(0, 40) || new Date().toLocaleDateString("en-US"),
+    name: "",
+  };
+  // The audit trail says it was signed from the list, not page by page.
+  const how = tokens.length > 1 ? `, one of ${tokens.length} signed together` : ", signed from the Home list";
+
+  const results = [];
+  for (const token of tokens) {
+    const found = store.getByToken(token);
+    const me = req.user.email.toLowerCase();
+    if (!found || found.signer.email.toLowerCase() !== me) {
+      results.push({ token, ok: false, error: "This document isn't waiting for your signature" });
+      continue;
+    }
+    const { envelope, signer } = found;
+    const entry = { token, envelopeId: envelope.id, title: envelope.title };
+    if (busyEnvelopes.has(envelope.id)) {
+      results.push({ ...entry, ok: false, error: "This document is being updated. Try again in a moment." });
+      continue;
+    }
+    const values = {};
+    let missing = "";
+    for (const field of envelope.fields.filter((f) => f.signerId === signer.id)) {
+      const v = batchValue(field, { ...fill, name: signer.name });
+      if (v === null) { missing = field.type; break; }
+      values[field.id] = v;
+    }
+    if (missing) {
+      const what = missing === "signature" || missing === "initials" ? `your ${missing}` : "fields to fill in";
+      results.push({ ...entry, ok: false, needsOwn: true, error: `Needs ${what}: sign it on its own` });
+      continue;
+    }
+    busyEnvelopes.add(envelope.id);
+    try {
+      const done = await signAs(req, found, values, how);
+      results.push({ ...entry, ok: true, completed: done.completed });
+    } catch (err) {
+      if (!err.status || err.status >= 500) console.error(err);
+      results.push({ ...entry, ok: false, error: err.status && err.status < 500 ? err.message : (err.message || "Could not sign") });
+    } finally {
+      busyEnvelopes.delete(envelope.id);
+    }
+  }
+  res.json({ signed: results.filter((r) => r.ok).length, results });
 }));
 
 verification.register(app, {

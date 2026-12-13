@@ -85,7 +85,7 @@ function CheckCopy({ code, fingerprint }) {
         form.append("file", file);
         result = await call(`/api/verify/${code}/check`, { method: "POST", body: form });
       }
-      setState({ match: result.match, name: file.name, hash: result.fingerprint });
+      setState({ ...result, name: file.name });
     } catch (err) {
       setState({ error: err.message });
     }
@@ -95,8 +95,8 @@ function CheckCopy({ code, fingerprint }) {
     <section className="verify-section">
       <h2>Check your copy</h2>
       <p className="meta">
-        Choose the PDF you were given. DocySign compares its fingerprint with the signed original. Even a one-character
-        change gives a different fingerprint. The file isn't stored.
+        Choose the PDF you were given. DocySign compares its fingerprint with the signed original and the verified copies
+        it has issued. Even a one-character change gives a different fingerprint. The file isn't stored.
       </p>
       <label className="btn btn-ghost">
         Choose PDF…
@@ -106,11 +106,15 @@ function CheckCopy({ code, fingerprint }) {
       {state && state.error && <div className="error" role="alert">{state.error}</div>}
       {state && typeof state.match === "boolean" && (
         <div className={`verify-match ${state.match ? "is-ok" : "is-bad"}`} role="status">
-          <strong>{state.match ? "Identical to the signed document" : "This copy is different"}</strong>
+          <strong>
+            {!state.match ? "This copy is different" : state.kind === "copy" ? "Genuine verified copy" : "Identical to the signed document"}
+          </strong>
           <div>
-            {state.match
-              ? `${state.name} is exactly the file DocySign produced when everyone signed.`
-              : `${state.name} doesn't match the signed document. It may have been edited, re-saved or printed to PDF. Ask for a verified copy below.`}
+            {!state.match
+              ? `${state.name} doesn't match the signed document. It may have been edited, re-saved or printed to PDF. Ask for a verified copy below.`
+              : state.kind === "copy"
+                ? `${state.name} is the verified copy DocySign issued to ${state.issuedTo} on ${when(state.issuedAt)} (ref ${state.ref}). It hasn't been changed since.`
+                : `${state.name} is exactly the file DocySign produced when everyone signed.`}
           </div>
         </div>
       )}
@@ -119,6 +123,67 @@ function CheckCopy({ code, fingerprint }) {
         <code>{fingerprint}</code>
       </details>
     </section>
+  );
+}
+
+function SendAgain({ code }) {
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const res = await postJson(`/api/verify/${code}/resend`, { email });
+      setDone(res.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <p className="meta" style={{ marginTop: 14 }}>
+        Already got a copy but lost the email?{" "}
+        <button type="button" className="link-button" onClick={() => setOpen(true)}>Send my copy again</button>
+      </p>
+    );
+  }
+  return (
+    <form onSubmit={submit} className="verify-again">
+      <strong>Send my copy again</strong>
+      <p className="meta" style={{ margin: "4px 0 8px" }}>
+        Enter the email your verified copy was sent to. A new download link goes to that address. Works for 90 days after
+        your copy was approved.
+      </p>
+      {done ? (
+        <div className="verify-match is-ok" role="status">{done}</div>
+      ) : (
+        <>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input
+              className="input"
+              type="email"
+              aria-label="Email your copy was sent to"
+              placeholder="you@company.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoComplete="email"
+              style={{ flex: "1 1 220px" }}
+            />
+            <button className="btn btn-primary" disabled={busy}>{busy ? "Sending…" : "Send link"}</button>
+          </div>
+          {error && <div className="error" role="alert">{error}</div>}
+        </>
+      )}
+    </form>
   );
 }
 
@@ -207,6 +272,7 @@ function RequestCopy({ code, copies }) {
           <p className="hint">Your details are recorded in the document's audit trail and shown to the sender.</p>
         </form>
       )}
+      {step === "form" && <SendAgain code={code} />}
       {step === "code" && (
         <form onSubmit={confirm}>
           <p className="meta">We emailed a 6-digit code to <strong>{form.email}</strong>. It works for 15 minutes.</p>

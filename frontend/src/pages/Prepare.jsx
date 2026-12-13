@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import PeopleInput from "../components/PeopleInput.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
-import { fieldLabel, recipientColor } from "../lib/fields.js";
+import { fieldLabel, recipientColor, withEveryPage } from "../lib/fields.js";
 import { COPY_CHOICES } from "../lib/verify.js";
 
 const FIELD_TYPES = [
@@ -61,6 +61,7 @@ export default function Prepare() {
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
   const [verifyCopies, setVerifyCopies] = useState("manual");
+  const [signEveryPage, setSignEveryPage] = useState(false);
   const [contacts, setContacts] = useState([]);
   const [currentSignerId, setCurrentSignerId] = useState("");
   const [placing, setPlacing] = useState(null);
@@ -68,6 +69,8 @@ export default function Prepare() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
+  const [docVersion, setDocVersion] = useState(0);
+  const [turning, setTurning] = useState(false);
   // What the server last stored, to tell whether there are unsaved changes.
   const savedPayload = useRef("");
 
@@ -84,14 +87,18 @@ export default function Prepare() {
       setTitle(data.title);
       setMessage(data.message || "");
       setSigners(list);
-      setFields(data.fields || []);
+      // Only the boxes the sender placed; the every-page copies are made from them.
+      setFields((data.fields || []).filter((f) => !f.repeatOf));
+      setSignEveryPage(!!data.signEveryPage);
       setCc(data.cc || []);
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
       setVerifyCopies(data.verifyCopies || "manual");
       setCurrentSignerId(list[0].id);
-      // Recipients already filled in: go straight to placing fields.
-      setStep(list.every((s) => s.name && s.email) ? 2 : 1);
+      // A new document starts with recipients. A draft that already has
+      // fields placed picks up where it was left, on the fields.
+      const resuming = (data.fields || []).length > 0 && list.every((s) => s.name && s.email);
+      setStep(resuming ? 2 : 1);
       savedPayload.current = "";
     }).catch((e) => setError(e.message));
     api.contacts().then(setContacts).catch(() => {});
@@ -106,7 +113,14 @@ export default function Prepare() {
     signingOrder,
     expiresAt: expiresAt || null,
     verifyCopies,
-  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies]);
+    signEveryPage,
+  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies, signEveryPage]);
+
+  const pageCount = (env && env.pageCount) || 1;
+  // What the document shows: the placed boxes plus their every-page copies.
+  const shownFields = useMemo(() => withEveryPage(fields, signEveryPage, pageCount), [fields, signEveryPage, pageCount]);
+  // A copy stands for the box it repeats: moving or removing it changes that box.
+  const sourceId = (fid) => (shownFields.find((f) => f.id === fid) || {}).repeatOf || fid;
 
   // The first payload after loading is the saved state.
   const serialized = JSON.stringify(payload);
@@ -263,6 +277,25 @@ export default function Prepare() {
     setPlacing(null);
     setStep(next);
     window.scrollTo(0, 0);
+  }
+
+  // Turns a page (or every page) so sideways content reads upright before
+  // fields go on it. Fields already placed move with their page.
+  async function turnPages(page, by) {
+    setError("");
+    setTurning(true);
+    try {
+      if (dirty) await persist();
+      const res = await api.rotate(id, { page, by });
+      setFields((res.fields || []).filter((f) => !f.repeatOf));
+      setActiveId(null);
+      savedPayload.current = "";
+      setDocVersion((v) => v + 1);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setTurning(false);
+    }
   }
 
   async function saveDraft() {
@@ -433,21 +466,6 @@ export default function Prepare() {
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
             />
-            <fieldset className="copies-fieldset" style={{ marginTop: 16 }}>
-              <legend className="label">Verified copies</legend>
-              <div className="hint" style={{ marginTop: 0 }}>
-                The signed PDF carries a QR code. Anyone who scans it can see who signed and check their copy. When
-                they ask for a copy of the signed document:
-              </div>
-              <div className="copies-choice">
-                {COPY_CHOICES.map((c) => (
-                  <label key={c.id} className="check-label">
-                    <input type="radio" name="verify-copies" value={c.id} checked={verifyCopies === c.id} onChange={() => setVerifyCopies(c.id)} />
-                    <span><strong>{c.label}</strong> <span className="meta">{c.hint}</span></span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
           </section>
         </div>
       )}
@@ -512,6 +530,36 @@ export default function Prepare() {
               </p>
             </section>
 
+            <section>
+              <h2 className="sign-side-title" id="copies-title">Verification</h2>
+              <p className="hint" style={{ margin: "0 0 8px" }}>
+                The signed PDF gets a QR code. Anyone who scans it sees who signed and can check their copy. When they
+                ask for a copy of the signed document:
+              </p>
+              <div className="copies-choice" role="radiogroup" aria-labelledby="copies-title">
+                {COPY_CHOICES.map((c) => (
+                  <label key={c.id} className="check-label">
+                    <input type="radio" name="verify-copies" value={c.id} checked={verifyCopies === c.id} onChange={() => setVerifyCopies(c.id)} />
+                    <span>
+                      <strong>{c.short}</strong>
+                      <span className="meta" style={{ display: "block" }}>{c.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <label className="check-label every-page">
+                <input type="checkbox" checked={signEveryPage} onChange={(e) => setSignEveryPage(e.target.checked)} />
+                <span>
+                  <strong>Sign on every page</strong>
+                  <span className="meta" style={{ display: "block" }}>
+                    {pageCount > 1
+                      ? `Each signature and initials box is repeated on all ${pageCount} pages, in the same spot. Signers sign once and it fills every page.`
+                      : "This document has one page, so there's nothing to repeat."}
+                  </span>
+                </span>
+              </label>
+            </section>
+
             {activeField && (
               <section className="prep-selected">
                 <h2 className="prep-selected-title">Selected: {fieldLabel(activeField.type)}</h2>
@@ -542,20 +590,35 @@ export default function Prepare() {
           <main className="prep-doc">
             <div className="prep-doc-meta">
               <span>{fields.length} {fields.length === 1 ? "field" : "fields"} placed</span>
+              <span className="prep-turn-all">
+                Text sideways?
+                <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(null, 90)} title="Turn every page a quarter turn clockwise">
+                  ⟳ Rotate all pages
+                </button>
+              </span>
               <span>Drag to move · corner to resize · Delete to remove</span>
             </div>
             <PdfViewer
-              src={`/api/envelopes/${id}/original`}
-              fields={fields}
+              src={`/api/envelopes/${id}/original?v=${docVersion}`}
+              fields={shownFields}
               activeId={activeId}
               interactive
+              pageTools={(page) => (
+                <>
+                  <span>Page {page}</span>
+                  <span className="pdf-page-tools-buttons">
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(page, -90)} title="Turn this page anticlockwise" aria-label={`Rotate page ${page} anticlockwise`}>⟲</button>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={turning} onClick={() => turnPages(page, 90)} title="Turn this page clockwise" aria-label={`Rotate page ${page} clockwise`}>⟳ Rotate</button>
+                  </span>
+                </>
+              )}
               placing={!!placing}
-              onSelect={(f) => setActiveId(f.id)}
-              onMove={updateField}
-              onResize={updateField}
+              onSelect={(f) => setActiveId(f.repeatOf || f.id)}
+              onMove={(fid, patch) => updateField(sourceId(fid), patch)}
+              onResize={(fid, patch) => updateField(sourceId(fid), patch)}
               onPlace={({ page, x, y }) => placing && placeField({ ...placing, page, x, y })}
               onDropField={({ type, page, x, y }) => placeField({ type, signerId: currentSigner?.id, page, x, y })}
-              onDelete={removeField}
+              onDelete={(fid) => removeField(sourceId(fid))}
               colorFor={(f) => colorOf(f.signerId)}
               renderValue={(f) => `${fieldLabel(f.type)} · ${firstName(signers.find((s) => s.id === f.signerId))}`}
             />
@@ -600,7 +663,7 @@ export default function Prepare() {
               <dt>Message</dt><dd>{message || "No message"}</dd>
               <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
               <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
-              <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).label}</dd>
+              <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).short}</dd>
             </dl>
           </section>
 

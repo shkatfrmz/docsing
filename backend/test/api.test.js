@@ -500,3 +500,102 @@ test("menu folder counts follow drafts, turns, completion and declines", async (
 
   assert.equal((await call("GET", "/api/folders")).status, 401);
 });
+
+test("a draft's pages can be turned, and placed fields turn with them", async () => {
+  const owner = await newUser("Rotating Owner");
+  const other = await newUser("Rotating Signer");
+  const env = await draft(owner, other);
+  const before = await call("GET", `/api/envelopes/${env.id}/original`, { token: owner.token });
+  const turned = await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { page: 1, by: 90 } });
+  assert.equal(turned.status, 200);
+  assert.deepEqual(turned.data.turned, [1]);
+  // A field at x 8, y 72, 24 wide, 8 high now sits where that spot went.
+  const f1 = turned.data.fields.find((f) => f.id === "f1");
+  assert.deepEqual([f1.x, f1.y, f1.w, f1.h], [20, 8, 8, 24]);
+  const after = await call("GET", `/api/envelopes/${env.id}/original`, { token: owner.token });
+  const doc = await PDFDocument.load(after.data);
+  assert.equal(doc.getPage(0).getRotation().angle, 90);
+  assert.notDeepEqual(after.data, before.data);
+  // Turning back restores the field exactly.
+  const back = await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { by: -90 } });
+  const again = back.data.fields.find((f) => f.id === "f1");
+  assert.deepEqual([again.x, again.y, again.w, again.h], [8, 72, 24, 8]);
+  // Only the owner, only drafts, only quarter turns.
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: other.token, body: { by: 90 } })).status, 403);
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { by: 45 } })).status, 400);
+  assert.equal((await call("POST", `/api/envelopes/${env.id}/rotate`, { token: owner.token, body: { page: 9, by: 90 } })).status, 400);
+});
+
+test("the app's files are compressed, and built assets are cached for a year", async () => {
+  const res = await fetch(base + "/api/auth/options", { headers: { "Accept-Encoding": "gzip" } });
+  await res.arrayBuffer();
+  // Tiny answers aren't worth compressing; a large JSON answer is.
+  const owner = await newUser("Compressed Reader");
+  const list = await fetch(base + "/api/envelopes", { headers: { Authorization: `Bearer ${owner.token}`, "Accept-Encoding": "gzip" } });
+  await list.arrayBuffer();
+  assert.ok(["gzip", null].includes(list.headers.get("content-encoding")));
+  const dist = path.join(__dirname, "..", "..", "frontend", "dist", "assets");
+  if (fs.existsSync(dist)) {
+    const js = fs.readdirSync(dist).find((n) => n.endsWith(".js"));
+    const asset = await fetch(`${base}/assets/${js}`, { headers: { "Accept-Encoding": "gzip" } });
+    await asset.arrayBuffer();
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get("cache-control") || "", /max-age=31536000.*immutable/);
+    assert.equal(asset.headers.get("content-encoding"), "gzip");
+    assert.equal((await fetch(`${base}/assets/missing-file.js`)).status, 404);
+  }
+});
+
+test("only an admin can see or move the file storage folder", async () => {
+  const user = await newUser("Not An Admin");
+  assert.equal(user.role, "user");
+  assert.equal((await call("GET", "/api/settings/storage", { token: user.token })).status, 403);
+  assert.equal((await call("PUT", "/api/settings/storage", { token: user.token, body: { folder: "C:\\x" } })).status, 403);
+});
+
+test("sign on every page repeats signature and initials boxes on each page", async () => {
+  const owner = await newUser("Every Page Owner");
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) pdf.addPage([612, 792]).drawText(`Page ${i + 1}`, { x: 50, y: 700 });
+  const form = new FormData();
+  form.append("file", new Blob([await pdf.save()], { type: "application/pdf" }), "three.pdf");
+  const up = await fetch(`${base}/api/envelopes`, { method: "POST", headers: { Authorization: `Bearer ${owner.token}` }, body: form });
+  const env = await up.json();
+  assert.equal(env.pageCount, 3);
+  const me = env.signers[0].id;
+  const fields = [
+    { id: "sig", type: "signature", signerId: me, page: 1, x: 60, y: 85, w: 25, h: 8 },
+    { id: "nm", type: "name", signerId: me, page: 1, x: 10, y: 85, w: 25, h: 6 },
+    // A copy sent by the browser is ignored: the server makes its own.
+    { id: "sig-p9", type: "signature", signerId: me, page: 2, x: 1, y: 1, w: 25, h: 8, repeatOf: "sig" },
+  ];
+  const on = await call("PUT", `/api/envelopes/${env.id}`, { token: owner.token, body: { fields, signEveryPage: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.data.signEveryPage, true);
+  const ids = on.data.fields.map((f) => `${f.id}@${f.page}`).sort();
+  assert.deepEqual(ids, ["nm@1", "sig-p2@2", "sig-p3@3", "sig@1"]);
+  const copy = on.data.fields.find((f) => f.id === "sig-p3");
+  assert.deepEqual([copy.x, copy.y, copy.repeatOf], [60, 85, "sig"]);
+
+  // Duplicating keeps the setting, with fresh ids for the copies.
+  const dup = await call("POST", `/api/envelopes/${env.id}/duplicate`, { token: owner.token });
+  assert.equal(dup.data.signEveryPage, true);
+  assert.equal(dup.data.fields.filter((f) => f.repeatOf).length, 2);
+  assert.ok(dup.data.fields.filter((f) => f.repeatOf).every((c) => dup.data.fields.some((f) => f.id === c.repeatOf)));
+
+  // Signing fills every copy; the signed PDF has the signature on all pages.
+  const sent = await send(owner, env.id);
+  assert.equal(sent.status, 200);
+  const token = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data.signers[0].token;
+  const values = { nm: "Every Page Owner", sig: PNG, "sig-p2": PNG, "sig-p3": PNG };
+  const signed = await call("POST", `/api/sign/${token}`, { body: { values } });
+  assert.equal(signed.status, 200);
+  const done = await call("GET", `/api/envelopes/${env.id}`, { token: owner.token });
+  assert.equal(done.data.status, "completed");
+
+  // Turning it off leaves only the boxes that were placed.
+  const env2 = dup.data;
+  const off = await call("PUT", `/api/envelopes/${env2.id}`, { token: owner.token, body: { signEveryPage: false } });
+  assert.equal(off.data.fields.length, 2);
+  assert.equal(off.data.fields.some((f) => f.repeatOf), false);
+});

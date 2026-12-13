@@ -1,11 +1,13 @@
 const express = require("express");
+const compression = require("compression");
 const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const { randomUUID: uuid } = require("crypto");
 const store = require("./store");
-const { stampEnvelope, createSampleContract, inspectPdf, sha256 } = require("./pdf");
+const { createStorage } = require("./storage");
+const { stampEnvelope, createSampleContract, inspectPdf, sha256, rotatePages, rotateField } = require("./pdf");
 const verification = require("./verify");
 const { requestEmail, completedEmail, reminderEmail, declinedEmail, voidedEmail, ccEmail } = require("./mail");
 const smtp = require("./smtp");
@@ -39,7 +41,14 @@ loadEnvFile();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
-const UPLOADS = process.env.DOCYSIGN_UPLOADS_DIR || path.join(__dirname, "uploads");
+// The folder for PDF files: DOCYSIGN_UPLOADS_DIR, else Admin > File storage,
+// else backend/uploads. Looked up each time, so a move takes effect at once.
+const storage = createStorage({
+  store,
+  defaultDir: path.join(__dirname, "uploads"),
+  envDir: process.env.DOCYSIGN_UPLOADS_DIR || "",
+});
+const uploadsDir = () => storage.ensure();
 const FRONTEND_DIST = path.join(__dirname, "..", "frontend", "dist");
 // Public address of the app, used for links in emails. When unset, the
 // address the sender was using when they sent the envelope is used instead.
@@ -52,7 +61,6 @@ function appUrl() {
 }
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-if (!fs.existsSync(UPLOADS)) fs.mkdirSync(UPLOADS, { recursive: true });
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -81,7 +89,7 @@ function decodeFileName(name) {
 
 const upload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, UPLOADS),
+    destination: (_req, _file, cb) => cb(null, storage.ensure()),
     filename: (_req, _file, cb) => cb(null, `${uuid()}.pdf`),
   }),
   fileFilter: (_req, file, cb) => {
@@ -99,6 +107,9 @@ const upload = multer({
 app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
 app.disable("x-powered-by");
 app.use(cors());
+// Text responses (the app's scripts, styles and API answers) go out
+// compressed: the PDF viewer's script alone shrinks from 1.4 MB to ~400 KB.
+app.use(compression());
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "same-origin");
@@ -115,7 +126,7 @@ function wrap(handler) {
 
 function removeUpload(name) {
   if (!name) return;
-  const target = path.join(UPLOADS, path.basename(name));
+  const target = path.join(uploadsDir(), path.basename(name));
   fs.rm(target, { force: true }, () => {});
 }
 
@@ -169,6 +180,8 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
     signingOrder: !!env.signingOrder,
     currentSignerId: turn ? turn.id : null,
     verifyCopies: verification.copyMode(env.verifyCopies),
+    signEveryPage: !!env.signEveryPage,
+    pageCount: env.pageCount || null,
     verifyCode: env.verify ? env.verify.code : null,
     cc: (env.cc || []).map((c) => ({
       id: c.id,
@@ -414,7 +427,7 @@ async function notifyCompleted(req, env) {
   const origin = appOrigin(req, env);
   const { owner, recipients } = envelopeParties(env);
   store.addMail(recipients.map((recipient) => completedEmail({ recipient, envelope: env, origin })));
-  const pdfPath = env.signedFile ? path.join(UPLOADS, env.signedFile) : null;
+  const pdfPath = env.signedFile ? path.join(uploadsDir(), env.signedFile) : null;
   return deliver(
     env,
     `Emailed the completed PDF to ${recipients.map((r) => r.email).join(", ")}`,
@@ -771,27 +784,66 @@ app.get("/api/stats", auth, (req, res) => {
   });
 });
 
-// The address people use to reach DocySign, used in every emailed link.
+// The address people use to reach DocySign, used in every emailed link, and
+// the address in QR codes on signed PDFs (blank: the same as the site's).
 function siteView() {
-  const saved = cleanOrigin(store.getSiteSettings().appUrl);
-  return { appUrl: saved, envAppUrl: ENV_APP_URL, effective: saved || ENV_APP_URL };
+  const site = store.getSiteSettings();
+  const saved = cleanOrigin(site.appUrl);
+  const verifyUrl = cleanOrigin(site.verifyUrl);
+  return {
+    appUrl: saved,
+    envAppUrl: ENV_APP_URL,
+    effective: saved || ENV_APP_URL,
+    verifyUrl,
+    verifyEffective: verifyUrl || saved || ENV_APP_URL,
+  };
 }
+
+// Reads an address typed in Admin: "" clears it, null means it isn't valid.
+function addressFrom(value) {
+  let raw = String(value || "").trim();
+  if (!raw) return "";
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
+  const origin = cleanOrigin(raw);
+  if (!origin || new URL(raw).pathname.replace(/\/+$/, "")) return null;
+  return origin;
+}
+
+// Where QR codes and verification emails point: the public verification
+// address if one is set, otherwise the site's own address.
+function verifyOrigin(req, env) {
+  return cleanOrigin(store.getSiteSettings().verifyUrl) || appOrigin(req, env);
+}
+
+// Admin > File storage: where the PDF files are kept on this machine.
+app.get("/api/settings/storage", auth, requireAdmin, (_req, res) => {
+  res.json(storage.status());
+});
+
+// Moves every PDF file to another folder, then uses that folder.
+app.put("/api/settings/storage", auth, requireAdmin, (req, res) => {
+  const body = req.body || {};
+  const result = storage.moveTo(body.folder, { removeOld: body.removeOld === true });
+  console.log(`DocySign files moved by ${req.user.email}: ${result.previousFolder} -> ${result.folder} (${result.moved} files, ${result.removed} removed from the old folder)`);
+  res.json(result);
+});
 
 app.get("/api/settings/site", auth, requireAdmin, (_req, res) => {
   res.json(siteView());
 });
 
 app.put("/api/settings/site", auth, requireAdmin, (req, res) => {
-  let raw = String((req.body && req.body.appUrl) || "").trim();
-  if (raw && !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
-  const origin = cleanOrigin(raw);
-  if (raw && !origin) {
-    return res.status(400).json({ error: "Enter a web address such as https://docysign.example.com" });
+  const body = req.body || {};
+  const patch = {};
+  for (const key of ["appUrl", "verifyUrl"]) {
+    if (body[key] === undefined) continue;
+    const origin = addressFrom(body[key]);
+    if (origin === null) {
+      return res.status(400).json({ error: "Enter only the address, without a path, for example https://docysign.example.com" });
+    }
+    patch[key] = origin;
   }
-  if (origin && new URL(raw).pathname.replace(/\/+$/, "")) {
-    return res.status(400).json({ error: "Enter only the address, without a path, for example https://docysign.example.com" });
-  }
-  store.saveSiteSettings({ appUrl: origin });
+  store.saveSiteSettings(patch);
   savedAppUrl = undefined;
   res.json(siteView());
 });
@@ -1007,8 +1059,8 @@ app.get("/api/envelopes/:id/file", auth, (req, res) => {
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
   const filePath = env.status === "completed" && env.signedFile
-    ? path.join(UPLOADS, env.signedFile)
-    : path.join(UPLOADS, env.file);
+    ? path.join(uploadsDir(), env.signedFile)
+    : path.join(uploadsDir(), env.file);
   sendPdf(res, filePath);
 });
 
@@ -1016,8 +1068,41 @@ app.get("/api/envelopes/:id/original", auth, (req, res) => {
   const env = store.getEnvelope(req.params.id);
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
-  sendPdf(res, path.join(UPLOADS, env.file));
+  sendPdf(res, path.join(uploadsDir(), env.file));
 });
+
+// Turns pages of a draft, e.g. a landscape page that shows sideways. Fields
+// already on those pages move with them. Body: { page } (1-based; leave it
+// out for every page) and { by } (90 clockwise, -90 anticlockwise, or 180).
+app.post("/api/envelopes/:id/rotate", auth, wrap(async (req, res) => {
+  const env = store.getEnvelope(req.params.id);
+  if (!env) return res.status(404).json({ error: "Envelope not found" });
+  if (env.ownerId !== req.user.id) return res.status(403).json({ error: "Not allowed" });
+  if (env.status !== "draft") return res.status(400).json({ error: "Only pages of a draft can be turned." });
+  const by = Number(req.body && req.body.by);
+  if (![90, -90, 180, 270].includes(by)) return res.status(400).json({ error: "Turn pages by 90, -90 or 180 degrees." });
+  const page = req.body && req.body.page != null ? Number(req.body.page) : null;
+  if (page !== null && !(Number.isInteger(page) && page >= 1)) return res.status(400).json({ error: "Invalid page number." });
+  const next = `${uuid()}.pdf`;
+  let turned;
+  try {
+    turned = await rotatePages(path.join(uploadsDir(), env.file), path.join(uploadsDir(), next), page ? [page] : [], by);
+  } catch (err) {
+    removeUpload(next);
+    return res.status(400).json({ error: `The pages could not be turned: ${err.message}` });
+  }
+  if (!turned.length) {
+    removeUpload(next);
+    return res.status(400).json({ error: "The document has no such page." });
+  }
+  const previous = env.file;
+  env.file = next;
+  env.fields = (env.fields || []).map((f) => (turned.includes(f.page) ? rotateField(f, by) : f));
+  env.updatedAt = new Date().toISOString();
+  store.saveEnvelope(env);
+  removeUpload(previous);
+  res.json({ file: env.file, fields: env.fields, turned });
+}));
 
 function downloadName(env) {
   const base = String(env.title || "document").replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "document";
@@ -1029,7 +1114,7 @@ app.get("/api/envelopes/:id/download", auth, (req, res) => {
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
   const fileName = env.status === "completed" && env.signedFile ? env.signedFile : env.file;
-  const filePath = path.join(UPLOADS, fileName);
+  const filePath = path.join(uploadsDir(), fileName);
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: "File missing" });
   res.download(filePath, downloadName(env));
 });
@@ -1037,7 +1122,7 @@ app.get("/api/envelopes/:id/download", auth, (req, res) => {
 function copyPdf(filename) {
   const ext = path.extname(filename) || ".pdf";
   const next = `${uuid()}${ext}`;
-  fs.copyFileSync(path.join(UPLOADS, filename), path.join(UPLOADS, next));
+  fs.copyFileSync(path.join(uploadsDir(), filename), path.join(uploadsDir(), next));
   return next;
 }
 
@@ -1074,7 +1159,7 @@ function newEnvelope(req, { title, file, fileName, message }) {
 app.post("/api/envelopes/sample", auth, wrap(async (req, res) => {
   const bytes = await createSampleContract();
   const filename = `${uuid()}.pdf`;
-  fs.writeFileSync(path.join(UPLOADS, filename), bytes);
+  fs.writeFileSync(path.join(uploadsDir(), filename), bytes);
   const envelope = newEnvelope(req, {
     title: "Mutual Non-Disclosure Agreement",
     file: filename,
@@ -1157,8 +1242,33 @@ function normalizeFields(fields, signers, pageCount) {
         h,
         required: f.required !== false,
         value: "",
+        ...(typeof f.repeatOf === "string" && /^[\w-]{1,64}$/.test(f.repeatOf) ? { repeatOf: f.repeatOf } : {}),
       };
     });
+}
+
+// "Sign on every page": each signature and initials box is repeated on every
+// other page in the same spot. The copies are made here from the boxes the
+// sender placed, have ids "<box id>-p<page>" and point back with repeatOf;
+// the signing page fills a box and its copies in one go.
+const EVERY_PAGE_TYPES = ["signature", "initials"];
+function applyEveryPage(env) {
+  const placed = (env.fields || []).filter((f) => !f.repeatOf);
+  const pages = Number(env.pageCount) || 1;
+  if (!env.signEveryPage || pages < 2) {
+    env.fields = placed;
+    return env;
+  }
+  const out = [];
+  for (const f of placed) {
+    out.push(f);
+    if (!EVERY_PAGE_TYPES.includes(f.type)) continue;
+    for (let page = 1; page <= pages; page++) {
+      if (page !== f.page) out.push({ ...f, id: `${f.id}-p${page}`, page, repeatOf: f.id, value: "" });
+    }
+  }
+  env.fields = out.slice(0, MAX_FIELDS);
+  return env;
 }
 
 function normalizeSigners(signers, existing) {
@@ -1200,7 +1310,8 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
   if (env.status !== "draft") {
     return res.status(400).json({ error: "Only draft envelopes can be edited" });
   }
-  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies } = req.body || {};
+  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage } = req.body || {};
+  if (typeof signEveryPage === "boolean") env.signEveryPage = signEveryPage;
   if (typeof title === "string") env.title = title.trim().slice(0, 200) || env.title;
   if (typeof message === "string") env.message = message.slice(0, 5000);
   if (typeof signingOrder === "boolean") env.signingOrder = signingOrder;
@@ -1217,7 +1328,9 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
     // Fields of removed recipients go with them.
     env.fields = normalizeFields(env.fields || [], env.signers, env.pageCount);
   }
-  if (Array.isArray(fields)) env.fields = normalizeFields(fields, env.signers, env.pageCount);
+  // Copies for "sign on every page" are made here, not taken from the browser.
+  if (Array.isArray(fields)) env.fields = normalizeFields(fields.filter((f) => !(f && f.repeatOf)), env.signers, env.pageCount);
+  applyEveryPage(env);
   const last = (env.audit || [])[env.audit.length - 1];
   const action = "Updated recipients and fields";
   if (last && last.actor === req.user.name && last.action === action) last.at = new Date().toISOString();
@@ -1292,6 +1405,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     message: env.message || "",
     signingOrder: !!env.signingOrder,
     verifyCopies: verification.copyMode(env.verifyCopies),
+    signEveryPage: !!env.signEveryPage,
     expiresAt: null,
     cc: (env.cc || []).map((c) => ({ ...c, id: uuid() })),
     signers: env.signers.map((s, i) => ({
@@ -1317,6 +1431,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     signerId: idMap[f.signerId] || copy.signers[0].id,
     value: "",
   }));
+  applyEveryPage(copy);
   addAudit(copy, req.user.name, `Duplicated from “${env.title}”`);
   store.saveEnvelope(copy);
   res.status(201).json(publicEnvelope(copy, { includeTokens: true, viewerEmail: req.user.email }));
@@ -1336,6 +1451,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
     pageCount: env.pageCount,
     message: env.message || "",
     signingOrder: !!env.signingOrder,
+    signEveryPage: !!env.signEveryPage,
     cc: (env.cc || []).map((c) => ({ name: c.name, email: c.email })),
     signers: env.signers.map((s, i) => ({
       name: s.name,
@@ -1343,7 +1459,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
       role: s.role,
       order: s.order || i + 1,
     })),
-    fields: (env.fields || []).map((f) => ({
+    fields: (env.fields || []).filter((f) => !f.repeatOf).map((f) => ({
       type: f.type,
       signerIndex: Math.max(0, env.signers.findIndex((s) => s.id === f.signerId)),
       page: f.page,
@@ -1379,6 +1495,7 @@ app.post("/api/templates/:id/use", auth, (req, res) => {
   });
   envelope.pageCount = tpl.pageCount;
   envelope.signingOrder = !!tpl.signingOrder;
+  envelope.signEveryPage = !!tpl.signEveryPage;
   envelope.cc = (tpl.cc || []).map((c) => ({ id: uuid(), name: c.name, email: c.email }));
   envelope.signers = (tpl.signers || []).map((s, i) => ({
     id: uuid(),
@@ -1411,6 +1528,7 @@ app.post("/api/templates/:id/use", auth, (req, res) => {
     envelope.signers,
     envelope.pageCount
   );
+  applyEveryPage(envelope);
   addAudit(envelope, req.user.name, `Started envelope from template “${tpl.title}”`);
   store.saveEnvelope(envelope);
   res.status(201).json(publicEnvelope(envelope, { includeTokens: true, viewerEmail: req.user.email }));
@@ -1428,6 +1546,8 @@ app.delete("/api/envelopes/:id", auth, (req, res) => {
   store.deleteEnvelope(env.id);
   removeUpload(env.file);
   removeUpload(env.signedFile);
+  // Verified copies stamped for people who asked for one.
+  for (const r of (env.verify && env.verify.requests) || []) removeUpload(r.copyFile);
   res.json({ ok: true });
 });
 
@@ -1496,7 +1616,7 @@ app.get("/api/sign/:token/file", (req, res) => {
   if (!found || found.envelope.status === "draft") {
     return res.status(404).json({ error: "Signing link is invalid" });
   }
-  sendPdf(res, path.join(UPLOADS, signingFile(found.envelope)));
+  sendPdf(res, path.join(uploadsDir(), signingFile(found.envelope)));
 });
 
 app.get("/api/sign/:token/download", (req, res) => {
@@ -1505,7 +1625,7 @@ app.get("/api/sign/:token/download", (req, res) => {
     return res.status(404).json({ error: "Signing link is invalid" });
   }
   const env = found.envelope;
-  const filePath = path.join(UPLOADS, signingFile(env));
+  const filePath = path.join(uploadsDir(), signingFile(env));
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: "File missing" });
   res.download(filePath, downloadName(env));
 });
@@ -1653,10 +1773,10 @@ app.post("/api/sign/:token", exclusive(async (req, res, found) => {
     addAudit(envelope, "DocySign", "All parties signed. Signed PDF ready.");
     // Every page of the signed PDF carries a QR code to check it with.
     const code = verification.newCode();
-    const verifyUrl = `${appOrigin(req, envelope)}/verify/${code}`;
+    const verifyUrl = `${verifyOrigin(req, envelope)}/verify/${code}`;
     try {
-      const signedPath = path.join(UPLOADS, envelope.signedFile);
-      await stampEnvelope(envelope, path.join(UPLOADS, envelope.file), signedPath, { url: verifyUrl, code });
+      const signedPath = path.join(uploadsDir(), envelope.signedFile);
+      await stampEnvelope(envelope, path.join(uploadsDir(), envelope.file), signedPath, { url: verifyUrl, code });
       envelope.verify = { code, createdAt: new Date().toISOString(), hash: sha256(fs.readFileSync(signedPath)), requests: [] };
     } catch (err) {
       // Nothing has been saved yet, so the envelope is still waiting on this
@@ -1688,8 +1808,9 @@ verification.register(app, {
   wrap,
   addAudit,
   appOrigin,
+  verifyOrigin,
   activeSmtp,
-  uploadsDir: UPLOADS,
+  uploadsDir,
   httpError,
 });
 
@@ -1700,6 +1821,9 @@ app.use("/api", (_req, res) => {
 // In production the built frontend is served from here too, so one process
 // and one port run the whole app.
 if (fs.existsSync(path.join(FRONTEND_DIST, "index.html"))) {
+  // Built files carry a hash of their content in the name, so a new build
+  // gets new names and browsers can keep these for a year.
+  app.use("/assets", express.static(path.join(FRONTEND_DIST, "assets"), { maxAge: "365d", immutable: true, fallthrough: false }));
   app.use(express.static(FRONTEND_DIST, { index: false, maxAge: "1h" }));
   app.get("*", (_req, res) => {
     res.setHeader("Cache-Control", "no-cache");
@@ -1727,11 +1851,13 @@ app.use((err, req, res, _next) => {
 
 async function start() {
   try {
-    const storage = await store.init();
+    const opened = await store.initWithRetry();
+    storage.ensure();
+    console.log(`DocySign files: ${storage.current()}`);
     console.log(
-      storage.storage === "sql"
+      opened.storage === "sql"
         ? "DocySign data: SQL Server (DOCYSIGN_SQL_CONNECTION)"
-        : `DocySign data: ${storage.file}`
+        : `DocySign data: ${opened.file}`
     );
   } catch (err) {
     console.error(`Could not open the DocySign data: ${err.message}`);

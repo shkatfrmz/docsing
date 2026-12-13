@@ -171,6 +171,13 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   site: () => request("/api/settings/site"),
+  storage: () => request("/api/settings/storage"),
+  moveStorage: (folder, removeOld) =>
+    request("/api/settings/storage", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder, removeOld }),
+    }),
   saveSite: (body) =>
     request("/api/settings/site", {
       method: "PUT",
@@ -211,6 +218,13 @@ export const api = {
     return request("/api/envelopes", { method: "POST", body: fd });
   },
   sample: () => request("/api/envelopes/sample", { method: "POST" }),
+  // Turns one page (or every page, without `page`) of a draft. by: 90, -90 or 180.
+  rotate: (id, { page, by }) =>
+    request(`/api/envelopes/${id}/rotate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(page ? { page, by } : { by }),
+    }),
   update: (id, body) =>
     request(`/api/envelopes/${id}`, {
       method: "PUT",

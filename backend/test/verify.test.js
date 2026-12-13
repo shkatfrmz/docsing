@@ -53,12 +53,14 @@ test.after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-async function call(method, url, { token, body } = {}) {
+async function call(method, url, { token, body, from } = {}) {
   const res = await fetch(base + url, {
     method,
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      // Visitors' addresses come through the proxy, as they do behind Cloudflare.
+      ...(from ? { "X-Forwarded-For": from } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -73,8 +75,11 @@ async function newUser(name) {
   const email = `person${counter}@example.com`;
   const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret1" } });
   assert.equal(res.status, 201);
-  return { token: res.data.token, email, name };
+  const user = { token: res.data.token, email, name };
+  if (!admin) admin = user; // the first account is the admin
+  return user;
 }
+let admin = null;
 
 // A one-signer document, sent and signed by its owner.
 async function completed(owner, extra = {}) {
@@ -100,8 +105,8 @@ async function completed(owner, extra = {}) {
 }
 
 function lastCodeFor(email) {
-  const msg = [...received].reverse().find((m) => m.to.includes(email) && /verification code: \d{6}/.test(m.raw));
-  return msg && msg.raw.match(/verification code: (\d{6})/)[1];
+  const msg = [...received].reverse().find((m) => m.to.includes(email) && /confirmation code is \d{6}/.test(m.raw));
+  return msg && msg.raw.match(/confirmation code is (\d{6})/)[1];
 }
 
 test("codes are read however they are typed, emails are masked", () => {
@@ -227,4 +232,78 @@ test("the sender can stop sharing copies at any time", async () => {
   const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Someone Else", email: "x@y.example" } });
   assert.equal(asked.status, 403);
   assert.equal((await call("PUT", `/api/envelopes/${env.id}/verification`, { token: owner.token, body: { copies: "maybe" } })).status, 400);
+});
+
+test("QR codes and copy links use the public verification address when one is set", async () => {
+  const owner = await newUser("Public Owner");
+  const notAdmin = await call("PUT", "/api/settings/site", { token: owner.token, body: { verifyUrl: "https://x.example.com" } });
+  assert.equal(notAdmin.status, 403);
+
+  const bad = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "https://docysign.mydomain.com/verify" } });
+  assert.equal(bad.status, 400, "only the address, without a path");
+
+  const set = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "docysign.mydomain.com" } });
+  assert.equal(set.status, 200);
+  assert.equal(set.data.verifyUrl, "https://docysign.mydomain.com");
+  assert.equal(set.data.appUrl, "", "the site address is left alone");
+
+  const env = await completed(owner, { verifyCopies: "auto" });
+  const info = await call("GET", `/api/envelopes/${env.id}/verification`, { token: owner.token });
+  assert.equal(info.data.url, `https://docysign.mydomain.com/verify/${env.verifyCode}`);
+
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { body: { name: "Outside Person", email: "out@side.example" } });
+  const ok = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, {
+    body: { code: lastCodeFor("out@side.example") },
+  });
+  assert.ok(ok.data.download.startsWith("https://docysign.mydomain.com/api/verify/download/"), ok.data.download);
+
+  const cleared = await call("PUT", "/api/settings/site", { token: admin.token, body: { verifyUrl: "" } });
+  assert.equal(cleared.data.verifyUrl, "");
+});
+
+const OUTSIDE = "203.0.113.7";
+
+test("each approved copy is stamped for its requester, recognised when checked, and can be sent again", async () => {
+  const owner = await newUser("Stamp Owner");
+  const env = await completed(owner, { verifyCopies: "auto" });
+  const original = await call("GET", `/api/envelopes/${env.id}/download`, { token: owner.token });
+
+  const asked = await call("POST", `/api/verify/${env.verifyCode}/requests`, { from: OUTSIDE, body: { name: "Atif Rameez", email: "atif@outside.example" } });
+  const ok = await call("POST", `/api/verify/${env.verifyCode}/requests/${asked.data.requestId}/confirm`, {
+    from: OUTSIDE,
+    body: { code: lastCodeFor("atif@outside.example") },
+  });
+  assert.equal(ok.data.status, "approved");
+  const first = await call("GET", new URL(ok.data.download).pathname);
+  assert.equal(first.status, 200);
+  assert.notDeepEqual(first.data, original.data, "the requester gets a stamped copy, not the original");
+
+  const hash = crypto.createHash("sha256").update(first.data).digest("hex");
+  const checked = await call("POST", `/api/verify/${env.verifyCode}/check`, { body: { sha256: hash } });
+  assert.equal(checked.data.match, true);
+  assert.equal(checked.data.kind, "copy");
+  assert.equal(checked.data.issuedTo, "Atif Rameez");
+  assert.match(checked.data.ref, /^VC-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const orig = await call("POST", `/api/verify/${env.verifyCode}/check`, {
+    body: { sha256: crypto.createHash("sha256").update(original.data).digest("hex") },
+  });
+  assert.equal(orig.data.kind, "original");
+
+  // Send it again: same answer for a stranger, a new link for the requester.
+  const before = received.length;
+  const stranger = await call("POST", `/api/verify/${env.verifyCode}/resend`, { from: OUTSIDE, body: { email: "nobody@else.example" } });
+  const mine = await call("POST", `/api/verify/${env.verifyCode}/resend`, { from: OUTSIDE, body: { email: "ATIF@outside.example" } });
+  assert.equal(stranger.status, 200);
+  assert.equal(mine.status, 200);
+  assert.equal(stranger.data.message.replace("nobody@else.example", "x"), mine.data.message.replace("atif@outside.example", "x"),
+    "the answer doesn't reveal who asked for a copy");
+  const again = received.slice(before);
+  assert.equal(again.length, 1);
+  assert.deepEqual(again[0].to, ["atif@outside.example"]);
+  assert.match(again[0].raw, /application\/pdf/);
+
+  assert.equal((await call("GET", new URL(ok.data.download).pathname)).status, 404, "the old link stops working");
+  const panel = await call("GET", `/api/envelopes/${env.id}/verification`, { token: owner.token });
+  assert.equal(panel.data.requests[0].resends, 1);
+  assert.equal(panel.data.requests[0].ref, checked.data.ref);
 });

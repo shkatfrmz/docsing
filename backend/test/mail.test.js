@@ -80,6 +80,28 @@ test("a trusted relay needs no sign-in, only a From address", async () => {
   assert.equal(received[0].from, "docysign@company.example");
 });
 
+test("emails look like ordinary business mail: sender's name, reply-to, full text part, auto-generated", async () => {
+  const { server, received, port } = await fakeSmtp({ requireAuth: false });
+  const settings = { provider: "smtp", host: "127.0.0.1", port, noAuth: true, fromName: "Technochase", fromEmail: "docs@technochase.example" };
+  await smtp.sendRequestEmails(settings, {
+    senderName: "Anaya Rameez",
+    senderEmail: "anaya@technochase.example",
+    envelope: { title: "Service Agreement", signers: [], message: "" },
+    origin: "https://docysign.technochase.example",
+    signers: [{ name: "Khalid", email: "khalid@example.com", token: "tok", role: "signer" }],
+  });
+  server.close();
+  const raw = received[0].raw.replace(/=\r?\n/g, "");
+  assert.match(raw, /^From: "?Anaya Rameez via Technochase"? <docs@technochase\.example>/m, "the sender's name, sent from the configured address");
+  assert.match(raw, /^Reply-To: "?Anaya Rameez"? <anaya@technochase\.example>/m, "replies reach the person who sent the document");
+  assert.match(raw, /^Auto-Submitted: auto-generated/m);
+  assert.doesNotMatch(raw, /\{\{BRAND\}\}/);
+  assert.doesNotMatch(raw, /DocySign/, "the organisation's name is used, not the product's");
+  const text = raw.split(/Content-Type: text\/plain[^\n]*\n/)[1].split(/\n--/)[0];
+  assert.match(text, /Review and sign: https:\/\/docysign\.technochase\.example\/sign\/tok/, "the plain-text part has the same content and link");
+  assert.match(text, /Service Agreement/);
+});
+
 function fakeMicrosoft() {
   const calls = [];
   let denyDrafts = false;

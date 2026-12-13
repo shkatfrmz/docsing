@@ -94,7 +94,7 @@ function wrapHtml({
     </tr>`)
     .join("");
   return `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -107,7 +107,7 @@ function wrapHtml({
         <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;">
           <tr>
             <td style="padding:0 8px 16px;">
-              <span style="display:inline-block;background:#0a0a0a;color:#fffaf0;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:8px 12px;border-radius:8px;">DocySign</span>
+              <span style="display:inline-block;background:#0a0a0a;color:#fffaf0;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;letter-spacing:0.02em;padding:8px 12px;border-radius:8px;">{{BRAND}}</span>
             </td>
           </tr>
           <tr>
@@ -143,12 +143,12 @@ function wrapHtml({
                 </tr>` : ""}
                 <tr>
                   <td style="padding:28px 40px 36px;">
-                    <p style="margin:0;font-size:15px;line-height:1.6;color:#3a3a3a;">Kind regards,<br/><span style="color:#0a0a0a;">The DocySign team</span></p>
+                    <p style="margin:0;font-size:15px;line-height:1.6;color:#3a3a3a;">Kind regards,<br/><span style="color:#0a0a0a;">{{BRAND}}</span></p>
                   </td>
                 </tr>
                 <tr>
                   <td style="padding:16px 40px;border-top:1px solid #ebe6d6;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.55;color:#9a9a9a;">
-                    ${footer || "This message was sent by DocySign regarding an electronic signature request."}
+                    ${footer || "This message was sent by {{BRAND}} about a document shared with you."}
                   </td>
                 </tr>
               </table>
@@ -185,22 +185,75 @@ function createTransport(settings) {
   });
 }
 
-async function sendMail(settings, { to, toName, subject, html, text, attachments }) {
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
+
+/**
+ * The plain-text part of an email, made from its HTML so both say the same
+ * thing. Spam filters score mail whose text part is missing or much shorter
+ * than the HTML.
+ */
+function htmlToText(html) {
+  return String(html || "")
+    .replace(/<head[\s\S]*?<\/head>/gi, "")
+    .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+      const words = label.replace(/<[^>]+>/g, "").trim();
+      const url = href.replace(/&amp;/g, "&");
+      return words && words !== url ? `${words}: ${url}` : url;
+    })
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|h1|h2|tr|table|div)>/gi, "\n\n")
+    .replace(/<\/td>/gi, "  ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_m, e) => ENTITIES[e])
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// The name people see the email from. Emails sent for a person read
+// "Anaya Rameez via <your organisation>", which recipients recognise.
+function fromNameFor(settings, onBehalfOf) {
+  const brand = String(settings.fromName || "DocySign").trim();
+  const person = String(onBehalfOf || "").replace(/[\r\n"<>]+/g, " ").trim();
+  return person && person.toLowerCase() !== brand.toLowerCase() ? `${person} via ${brand}` : brand;
+}
+
+function brandOf(settings) {
+  return escapeHtml(String((settings && settings.fromName) || "DocySign").trim() || "DocySign");
+}
+
+/**
+ * Sends one email. `onBehalfOf` is the person it is sent for (shown in the
+ * sender name) and `replyTo` where answers go, so replies reach that person
+ * rather than the sending mailbox.
+ */
+async function sendMail(settings, { to, toName, subject, html, text, attachments, replyTo, replyToName, onBehalfOf }) {
   if (!isConfigured(settings)) {
     return { sent: false, skipped: true, error: "SMTP is not configured" };
   }
+  const body = String(html || "").split("{{BRAND}}").join(brandOf(settings));
+  const plain = htmlToText(body) || text || "";
+  const cleanSubject = String(subject || "").split("{{BRAND}}").join(String(settings.fromName || "DocySign").trim() || "DocySign").replace(/[\r\n]+/g, " ");
+  const reply = replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo) ? replyTo : null;
   if (providerOf(settings) === "graph") {
-    return graph.send(settings, { to, toName, subject, html, attachments });
+    return graph.send(settings, { to, toName, subject: cleanSubject, html: body, attachments, replyTo: reply, replyToName });
   }
   const transporter = createTransport(settings);
   // Address objects let nodemailer quote names safely, whatever they contain.
   await transporter.sendMail({
-    from: { name: settings.fromName || "DocySign", address: settings.fromEmail || settings.user },
+    from: { name: fromNameFor(settings, onBehalfOf), address: settings.fromEmail || settings.user },
     to: toName ? { name: toName, address: to } : to,
-    subject: String(subject || "").replace(/[\r\n]+/g, " "),
-    html,
-    text,
+    ...(reply ? { replyTo: replyToName ? { name: replyToName, address: reply } : reply } : {}),
+    subject: cleanSubject,
+    html: body,
+    text: plain,
     attachments,
+    headers: {
+      // An automatic message: out-of-office and other auto-replies stay away.
+      "Auto-Submitted": "auto-generated",
+      "X-Auto-Response-Suppress": "OOF, AutoReply",
+    },
   });
   return { sent: true, skipped: false };
 }
@@ -231,6 +284,9 @@ async function sendRequestEmails(settings, { senderName, senderEmail, envelope, 
         to: signer.email,
         toName: signer.name,
         subject: `${senderName} sent you “${envelope.title}” to sign`,
+        onBehalfOf: senderName,
+        replyTo: senderEmail,
+        replyToName: senderName,
         html,
         text: `${senderName} asked you to ${action} “${envelope.title}”. Open: ${link}`,
       });
@@ -280,7 +336,7 @@ async function sendCompletedEmails(settings, { envelope, origin, pdfPath, owner 
       intro: "Completed",
       title: `“${escapeHtml(envelope.title)}” is fully executed`,
       greeting: `Hello ${escapeHtml(recipient.name || "")},`,
-      body: `All parties have completed signing. The final PDF is attached to this email for your records. You may also open it in DocySign to preview, print, or download a copy.`,
+      body: `All parties have completed signing. The final PDF is attached to this email for your records. You may also open it in {{BRAND}} to preview, print, or download a copy.`,
       details: [
         { label: "Document", value: escapeHtml(envelope.title) },
         { label: "Status", value: "Completed" },
@@ -295,6 +351,9 @@ async function sendCompletedEmails(settings, { envelope, origin, pdfPath, owner 
         to: recipient.email,
         toName: recipient.name,
         subject: `Completed: “${envelope.title}” is fully signed`,
+        onBehalfOf: owner && owner.name,
+        replyTo: owner && owner.email,
+        replyToName: owner && owner.name,
         html,
         text: `All parties signed “${envelope.title}”. Open: ${link}`,
         attachments,
@@ -332,6 +391,9 @@ async function sendReminderEmails(settings, { senderName, senderEmail, envelope,
         to: signer.email,
         toName: signer.name,
         subject: `Reminder: “${envelope.title}” is still waiting on you`,
+        onBehalfOf: senderName,
+        replyTo: senderEmail,
+        replyToName: senderName,
         html,
         text: `${senderName} asked you again to ${action} “${envelope.title}”. Open: ${link}`,
       });
@@ -383,6 +445,8 @@ async function sendDeclinedEmails(settings, { envelope, origin, signer, reason, 
         to: recipient.email,
         toName: recipient.name,
         subject: `Declined: “${envelope.title}” was not signed`,
+        replyTo: signer.email,
+        replyToName: signer.name,
         html,
         text: `${signer.name} declined “${envelope.title}”.${reason ? ` Reason: ${reason}` : ""}`,
       });
@@ -434,6 +498,9 @@ async function sendVoidedEmails(settings, { envelope, origin, reason, owner, act
         to: recipient.email,
         toName: recipient.name,
         subject: `Voided: “${envelope.title}” is no longer open for signature`,
+        onBehalfOf: actorName,
+        replyTo: owner && owner.email,
+        replyToName: owner && owner.name,
         html,
         text: `${actorName} voided “${envelope.title}”.${reason ? ` Reason: ${reason}` : ""}`,
       });
@@ -460,7 +527,7 @@ async function sendCcEmails(settings, { envelope, origin, copies }) {
       ],
       ctaLabel: "",
       ctaHref: "",
-      footer: `Open in DocySign after you create an account with ${escapeHtml(recipient.email)}. ${link}`,
+      footer: `Open in {{BRAND}} after you create an account with ${escapeHtml(recipient.email)}. ${link}`,
     });
     try {
       const res = await sendMail(settings, {
@@ -481,19 +548,19 @@ async function sendCcEmails(settings, { envelope, origin, copies }) {
 async function sendTestEmail(settings, to) {
   const html = wrapHtml({
     intro: "Delivery test",
-    title: "Your DocySign mail settings are working",
+    title: "Your {{BRAND}} mail settings are working",
     greeting: "Hello,",
-    body: "This is a test message from DocySign. If you received it, your email settings are ready to send signing requests.",
+    body: "This is a test message from {{BRAND}}. If you received it, your email settings are ready to send signing requests.",
     details: [{ label: "Status", value: "Email connected" }],
     ctaLabel: "",
     ctaHref: "",
-    footer: "You can ignore this message. It was sent from Email settings in your DocySign workspace.",
+    footer: "You can ignore this message. It was sent from Email settings in your {{BRAND}} workspace.",
   });
   return sendMail(settings, {
     to,
-    subject: "DocySign email test",
+    subject: "{{BRAND}} email test",
     html,
-    text: "DocySign email test succeeded.",
+    text: "{{BRAND}} email test succeeded.",
   });
 }
 

@@ -4,7 +4,8 @@ import { useAuth } from "../auth.jsx";
 import Settings from "./Settings.jsx";
 import Directory from "./Directory.jsx";
 import Certificate from "./Certificate.jsx";
-import SiteAddress from "./SiteAddress.jsx";
+import SiteAddress, { VerifyAddress } from "./SiteAddress.jsx";
+import FileStorage from "./FileStorage.jsx";
 
 function badgeClass(status) {
   if (status === "completed") return "badge badge-completed";
@@ -134,6 +135,7 @@ export default function Admin() {
           ["mail", "Mail settings"],
           ["signin", "Sign-in"],
           ["certificate", "Site & HTTPS"],
+          ["storage", "File storage"],
         ].map(([id, label]) => (
           <button
             key={id}
@@ -323,9 +325,12 @@ export default function Admin() {
       {tab === "certificate" && (
         <>
           <SiteAddress />
+          <VerifyAddress />
           <Certificate />
         </>
       )}
+
+      {tab === "storage" && <FileStorage />}
 
       {tab === "mail" && (
         <>

@@ -10,6 +10,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const multer = require("multer");
+const { stampVerifiedCopy } = require("./pdf");
 
 const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // no 0/O, 1/I
 const COPY_MODES = ["auto", "manual", "none"];
@@ -18,6 +19,8 @@ const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
 const EMAIL_CODE_TRIES = 5;
 const DOWNLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REQUESTS_PER_DOCUMENT = 500;
+const RESEND_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_RESENDS = 5;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function newCode() {
@@ -96,11 +99,12 @@ function signedVia(user, signer) {
 }
 
 function register(app, deps) {
-  const { store, smtp, auth, wrap, addAudit, appOrigin, activeSmtp, uploadsDir, httpError } = deps;
+  const { store, smtp, auth, wrap, addAudit, appOrigin, verifyOrigin, activeSmtp, uploadsDir, httpError } = deps;
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
   const lookups = limiter(60, 10 * 60 * 1000);
   const asks = limiter(5, 60 * 60 * 1000);
   const confirms = limiter(20, 15 * 60 * 1000);
+  const resends = limiter(5, 60 * 60 * 1000);
 
   function findByCode(code) {
     if (!code) return null;
@@ -108,7 +112,7 @@ function register(app, deps) {
   }
 
   function verifyUrl(req, env, code) {
-    return `${appOrigin(req, env)}/verify/${code}`;
+    return `${verifyOrigin(req, env)}/verify/${code}`;
   }
 
   function limited(check, req, res) {
@@ -143,6 +147,8 @@ function register(app, deps) {
       decidedAt: r.decidedAt || null,
       decidedBy: r.decidedBy || null,
       downloads: r.downloads || 0,
+      ref: r.copyRef || null,
+      resends: r.resends || 0,
     };
   }
 
@@ -157,62 +163,111 @@ function register(app, deps) {
   }
 
   function signedFilePath(env) {
-    return env.signedFile ? path.join(uploadsDir, env.signedFile) : null;
+    return env.signedFile ? path.join(uploadsDir(), env.signedFile) : null;
   }
 
   function downloadName(env) {
     return `${(env.title || "document").replace(/[^\w.-]+/g, "_")}_signed.pdf`;
   }
 
-  // Approves a confirmed request: a download link valid for 7 days, emailed
-  // with the signed PDF attached.
-  async function approve(req, envId, requestId, { auto, by }) {
-    const token = crypto.randomBytes(24).toString("hex");
-    const done = withRequest(envId, requestId, (env, r) => {
-      if (r.status !== "pending") return false;
-      r.status = "approved";
-      r.auto = !!auto;
-      r.decidedAt = new Date().toISOString();
-      r.decidedBy = auto ? "Automatic" : by;
-      r.downloadToken = token;
-      r.downloadExpires = new Date(Date.now() + DOWNLOAD_TTL_MS).toISOString();
-      addAudit(env, auto ? "DocySign" : by, `${auto ? "Automatically sent" : "Approved and sent"} a verified copy to ${r.name} <${r.email}>`);
-      return true;
-    });
-    if (!done || !done.result) return null;
-    const { env, request } = done;
-    const origin = appOrigin(req, env);
-    const link = `${origin}/api/verify/download/${token}`;
+  // The file a requester gets: their stamped copy, or the signed original for
+  // requests approved before copies were stamped.
+  function copyFilePath(env, r) {
+    if (r.copyFile) {
+      const file = path.join(uploadsDir(), r.copyFile);
+      if (fs.existsSync(file)) return file;
+    }
+    return signedFilePath(env);
+  }
+
+  function newRef() {
+    const chars = [...crypto.randomBytes(8)].map((b) => CODE_ALPHABET[b % 32]).join("");
+    return `VC-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+  }
+
+  // Emails a download link (valid 7 days) with the copy attached.
+  async function emailCopy(req, env, r, token, again) {
+    const link = `${verifyOrigin(req, env)}/api/verify/download/${token}`;
     const page = verifyUrl(req, env, env.verify.code);
-    const file = signedFilePath(env);
+    const file = copyFilePath(env, r);
+    const owner = store.getUser(env.ownerId);
     const html = smtp.wrapHtml({
-      intro: "Verified",
-      title: `“${escapeHtml(env.title)}” is genuine`,
-      greeting: `Hello ${escapeHtml(request.name)},`,
-      body: "DocySign checked this document: it was signed electronically through DocySign and has not been changed since. Your verified copy is attached, and you can also download it with the button below for the next 7 days.",
+      intro: again ? "Your copy, sent again" : "Your copy",
+      title: `Your copy of “${escapeHtml(env.title)}”`,
+      greeting: `Hello ${escapeHtml(r.name)},`,
+      body: `${again ? "As you asked, here is your copy again. " : ""}You asked for a copy of this document on its {{BRAND}} page. It is attached, marked with your name. Everyone named below signed it electronically, and it has not been changed since. You can also download it from the link below for the next 7 days.`,
       details: [
         { label: "Document", value: escapeHtml(env.title) },
-        { label: "Status", value: "Verified · fully signed" },
         { label: "Completed", value: new Date(env.completedAt).toUTCString() },
-        { label: "Code", value: escapeHtml(env.verify.code) },
-        { label: "Fingerprint", value: `<span style="font-family:monospace;font-size:12px;word-break:break-all">${env.verify.hash}</span>` },
+        owner ? { label: "Sent by", value: escapeHtml(owner.name) } : null,
+        { label: "Document no.", value: escapeHtml(env.verify.code) },
+        { label: "Copy ref", value: escapeHtml(r.copyRef || "") },
       ],
-      ctaLabel: "Download verified document",
+      ctaLabel: "Download your copy",
       ctaHref: link,
-      footer: `You can check this document again at any time: ${escapeHtml(page)}`,
+      footer: `You received this because you asked for a copy at ${escapeHtml(page)}. If you lose it, open that page and choose “Send my copy again”.`,
     });
     const result = await send({
-      to: request.email,
-      toName: request.name,
-      subject: `Verified: “${env.title}”`,
+      to: r.email,
+      toName: r.name,
+      onBehalfOf: owner && owner.name,
+      replyTo: owner && owner.email,
+      replyToName: owner && owner.name,
+      subject: `Your copy of “${env.title}”${again ? " (sent again)" : ""}`,
       html,
       text: `“${env.title}” was verified by DocySign. Download your copy (valid 7 days): ${link}\nCheck it again: ${page}`,
       attachments: file && fs.existsSync(file) ? [{ filename: downloadName(env), path: file, contentType: "application/pdf" }] : [],
     });
     if (!result.sent) {
-      withRequest(envId, requestId, (e) => addAudit(e, "DocySign", `Could not email the verified copy to ${request.email}${result.error ? `: ${result.error}` : ""}`));
+      withRequest(env.id, r.id, (e) => addAudit(e, "DocySign", `Could not email the verified copy to ${r.email}${result.error ? `: ${result.error}` : ""}`));
     }
     return { link, emailed: !!result.sent };
+  }
+
+  // Approves a confirmed request: stamps a copy with the requester's name,
+  // then emails it with a download link valid for 7 days.
+  async function approve(req, envId, requestId, { auto, by }) {
+    const current = store.getEnvelope(envId);
+    const pending = current && current.verify && (current.verify.requests || []).find((r) => r.id === requestId);
+    if (!pending || pending.status !== "pending") return null;
+
+    const issuedAt = new Date().toISOString();
+    const ref = newRef();
+    const copyFile = `${envId}-copy-${requestId}.pdf`;
+    let copyHash = null;
+    try {
+      copyHash = await stampVerifiedCopy(signedFilePath(current), path.join(uploadsDir(), copyFile), {
+        issuedTo: pending.name,
+        issuedAt,
+        ref,
+      });
+    } catch (err) {
+      // Send the signed original rather than nothing.
+      console.error(`Could not stamp a verified copy for ${envId}:`, err);
+    }
+
+    const token = crypto.randomBytes(24).toString("hex");
+    const done = withRequest(envId, requestId, (env, r) => {
+      if (r.status !== "pending") return false;
+      r.status = "approved";
+      r.auto = !!auto;
+      r.decidedAt = issuedAt;
+      r.decidedBy = auto ? "Automatic" : by;
+      r.downloadToken = token;
+      r.downloadExpires = new Date(Date.now() + DOWNLOAD_TTL_MS).toISOString();
+      if (copyHash) {
+        r.copyFile = copyFile;
+        r.copyHash = copyHash;
+        r.copyRef = ref;
+      }
+      addAudit(env, auto ? "DocySign" : by, `${auto ? "Automatically sent" : "Approved and sent"} a verified copy to ${r.name} <${r.email}>${copyHash ? ` (ref ${ref})` : ""}`);
+      return true;
+    });
+    if (!done || !done.result) {
+      if (copyHash) fs.rmSync(path.join(uploadsDir(), copyFile), { force: true });
+      return null;
+    }
+    return emailCopy(req, done.env, done.request, token, false);
   }
 
   async function tellOwner(req, env, request) {
@@ -296,8 +351,51 @@ function register(app, deps) {
     if (req.file) hash = sha256(req.file.buffer);
     else if (req.body && /^[a-f0-9]{64}$/i.test(String(req.body.sha256 || ""))) hash = String(req.body.sha256).toLowerCase();
     else return res.status(400).json({ error: "Choose the PDF to check." });
-    res.json({ match: hash === env.verify.hash, fingerprint: hash });
+    if (hash === env.verify.hash) return res.json({ match: true, kind: "original", fingerprint: hash });
+    const issued = (env.verify.requests || []).find((r) => r.status === "approved" && r.copyHash === hash);
+    if (issued) {
+      return res.json({
+        match: true,
+        kind: "copy",
+        fingerprint: hash,
+        issuedTo: issued.name,
+        issuedAt: issued.decidedAt,
+        ref: issued.copyRef,
+      });
+    }
+    res.json({ match: false, fingerprint: hash });
   });
+
+  // Lost the email? Anyone whose request was approved can have a new link sent
+  // to the same address, for 90 days. The answer is the same whether or not
+  // the address has a copy, so it can't be used to find out who asked.
+  app.post("/api/verify/:code/resend", wrap(async (req, res) => {
+    if (limited(resends, req, res)) return;
+    const env = findByCode(normalizeCode(req.params.code));
+    if (!env) return res.status(404).json({ error: "No document has this verification code." });
+    const email = text(req.body && req.body.email, 254).toLowerCase();
+    if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Enter a valid email" });
+    const answer = { ok: true, message: `If ${email} was sent a verified copy of this document, a new download link is on its way to it.` };
+    if (copyMode(env.verifyCopies) === "none") return res.json(answer);
+
+    const latest = (env.verify.requests || [])
+      .filter((r) => r.status === "approved" && r.email === email)
+      .sort((a, b) => new Date(b.decidedAt) - new Date(a.decidedAt))[0];
+    if (!latest || Date.now() - new Date(latest.decidedAt).getTime() > RESEND_WINDOW_MS) return res.json(answer);
+    if ((latest.resends || 0) >= MAX_RESENDS) {
+      return res.status(429).json({ error: "This copy has been sent again too many times. Ask for a new copy instead." });
+    }
+    const token = crypto.randomBytes(24).toString("hex");
+    const done = withRequest(env.id, latest.id, (e, r) => {
+      r.resends = (r.resends || 0) + 1;
+      r.downloadToken = token;
+      r.downloadExpires = new Date(Date.now() + DOWNLOAD_TTL_MS).toISOString();
+      addAudit(e, "DocySign", `Sent the verified copy again to ${r.name} <${r.email}> (IP ${req.ip})`);
+      return true;
+    });
+    if (done) await emailCopy(req, done.env, done.request, token, true);
+    res.json(answer);
+  }));
 
   // Step 1 of asking for a copy: details, then a 6-digit code by email.
   app.post("/api/verify/:code/requests", wrap(async (req, res) => {
@@ -342,18 +440,18 @@ function register(app, deps) {
     const result = await send({
       to: email,
       toName: name,
-      subject: `Your DocySign verification code: ${code}`,
+      subject: `Your confirmation code is ${code}`,
       html: smtp.wrapHtml({
-        intro: "Confirm your email",
-        title: `Your code is ${code}`,
+        intro: "Confirm your email address",
+        title: `Your confirmation code is ${code}`,
         greeting: `Hello ${escapeHtml(name)},`,
-        body: `Enter this code on the DocySign verification page to request a verified copy of “${escapeHtml(env.title)}”. It works for 15 minutes.`,
-        details: [{ label: "Code", value: `<strong style="font-size:22px;letter-spacing:4px">${code}</strong>` }],
+        body: `You asked for a copy of “${escapeHtml(env.title)}”. To confirm this is your email address, type the code above on the page where you asked. It works for 15 minutes. There is no link to click.`,
+        details: [],
         ctaLabel: "",
         ctaHref: "",
-        footer: "If you didn't ask for this, you can ignore this email.",
+        footer: "If you didn't ask for a copy, ignore this email. Nothing happens without the code.",
       }),
-      text: `Your DocySign verification code is ${code}. It works for 15 minutes.`,
+      text: `Your confirmation code is ${code}. It works for 15 minutes.`,
     });
     if (!result.sent) {
       return res.status(502).json({ error: "The code could not be emailed. Check the address, or try again later." });
@@ -419,7 +517,7 @@ function register(app, deps) {
     if (Date.now() > new Date(found.r.downloadExpires).getTime()) {
       return res.status(410).json({ error: "This download link has expired. Ask for a new copy on the verification page." });
     }
-    const file = signedFilePath(found.env);
+    const file = copyFilePath(found.env, found.r);
     if (!file || !fs.existsSync(file)) return res.status(404).json({ error: "The signed document is not available." });
     withRequest(found.env.id, found.r.id, (e, r) => {
       r.downloads = (r.downloads || 0) + 1;

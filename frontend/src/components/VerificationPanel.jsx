@@ -90,7 +90,7 @@ export default function VerificationPanel({ env, isOwner, onChanged }) {
               onChange={(e) => setCopies(e.target.value)}
             >
               {COPY_CHOICES.map((c) => (
-                <option key={c.id} value={c.id}>{c.label}</option>
+                <option key={c.id} value={c.id}>{c.short}</option>
               ))}
             </select>
 
@@ -108,7 +108,9 @@ export default function VerificationPanel({ env, isOwner, onChanged }) {
                         {r.reason && <span className="meta">“{r.reason}”</span>}
                         <span className="meta">
                           {fullDate(r.confirmedAt || r.createdAt)} · {r.status === "approved" && r.auto ? "Sent automatically" : STATUS[r.status] || r.status}
+                          {r.ref ? ` · ref ${r.ref}` : ""}
                           {r.downloads ? ` · downloaded` : ""}
+                          {r.resends ? ` · sent again ${r.resends}×` : ""}
                         </span>
                       </div>
                       {r.status === "pending" && (

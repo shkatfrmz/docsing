@@ -77,14 +77,14 @@ export default function Landing() {
       <section className="lp-video" id="tour" aria-labelledby="tour-title">
         <div className="lp-section-head">
           <p className="lp-kicker">See it in action</p>
-          <h2 id="tour-title">A two-minute tour</h2>
+          <h2 id="tour-title">A three-minute tour</h2>
           <p className="lp-video-sub">How to send a document, sign it on a computer or a phone, and check it later.</p>
         </div>
         <figure className="lp-browser lp-video-frame">
           <video controls playsInline preload="none" width="1920" height="1080" poster="/landing/how-to-poster.webp">
             <source src={TOUR_VIDEO} type="video/mp4" />
             <track kind="captions" src="/landing/docysign-how-to.vtt" srcLang="en" label="English" />
-            <a href={TOUR_VIDEO}>Download the tour (MP4, 8 MB)</a>
+            <a href={TOUR_VIDEO}>Download the tour (MP4, 9 MB)</a>
           </video>
         </figure>
       </section>

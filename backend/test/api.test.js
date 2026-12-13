@@ -599,3 +599,84 @@ test("sign on every page repeats signature and initials boxes on each page", asy
   assert.equal(off.data.fields.length, 2);
   assert.equal(off.data.fields.some((f) => f.repeatOf), false);
 });
+
+test("several documents can be signed together with the saved signature", async () => {
+  const sender = await newUser("Timesheet Sender");
+  const me = await newUser("Bulk Signer");
+  const other = await newUser("Someone Else");
+  const saved = await call("PATCH", "/api/auth/profile", { token: me.token, body: { signature: PNG } });
+  assert.equal(saved.status, 200);
+
+  // Three timesheets where I sign, date and name; one with a required text box.
+  async function timesheet(title, myFields) {
+    const created = await call("POST", "/api/envelopes/sample", { token: sender.token });
+    const signers = [{ id: "me", name: me.name, email: me.email, role: "signer" }];
+    const fields = myFields.map((f, i) => ({ id: `f${i}`, signerId: "me", page: 1, x: 10, y: 10 + i * 10, w: 20, h: 6, ...f }));
+    const put = await call("PUT", `/api/envelopes/${created.data.id}`, { token: sender.token, body: { title, signers, fields } });
+    assert.equal(put.status, 200);
+    assert.equal((await send(sender, created.data.id)).status, 200);
+    const inbox = await call("GET", "/api/inbox", { token: me.token });
+    return inbox.data.find((e) => e.id === created.data.id).signers.find((s) => s.email === me.email).token;
+  }
+  const easy = [{ type: "signature" }, { type: "date" }, { type: "name" }];
+  const t1 = await timesheet("Timesheet week 49", easy);
+  const t2 = await timesheet("Timesheet week 50", easy);
+  const t3 = await timesheet("Timesheet week 51", [{ type: "signature" }, { type: "text", required: true }]);
+
+  const unconfirmed = await call("POST", "/api/sign-batch", { token: me.token, body: { tokens: [t1, t2] } });
+  assert.equal(unconfirmed.status, 400, "has to confirm the documents were reviewed");
+  const anonymous = await call("POST", "/api/sign-batch", { body: { tokens: [t1], agree: true } });
+  assert.equal(anonymous.status, 401);
+
+  // Someone else cannot use my links in a batch.
+  const stolen = await call("POST", "/api/sign-batch", { token: other.token, body: { tokens: [t1], agree: true } });
+  assert.equal(stolen.data.signed, 0);
+  assert.equal(stolen.data.results[0].ok, false);
+
+  const res = await call("POST", "/api/sign-batch", { token: me.token, body: { tokens: [t1, t2, t3], agree: true, date: "12/13/2026" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.signed, 2);
+  const [r1, r2, r3] = res.data.results;
+  assert.equal(r1.ok, true);
+  assert.equal(r1.completed, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, false);
+  assert.equal(r3.needsOwn, true, "a required text box needs signing on its own");
+
+  const env = await call("GET", `/api/envelopes/${r1.envelopeId}`, { token: sender.token });
+  assert.equal(env.data.status, "completed");
+  const values = Object.fromEntries(env.data.fields.map((f) => [f.type, f.value]));
+  assert.equal(values.signature, PNG);
+  assert.equal(values.date, "12/13/2026");
+  assert.equal(values.name, me.name);
+  assert.ok(env.data.audit.some((a) => /signed together/.test(a.action || a.message || JSON.stringify(a))), "audit says it was signed in a batch");
+
+  const left = await call("GET", `/api/envelopes/${r3.envelopeId}`, { token: sender.token });
+  assert.equal(left.data.status, "sent");
+  assert.equal(left.data.signers[0].status, "pending");
+
+  const again = await call("POST", "/api/sign-batch", { token: me.token, body: { tokens: [t1], agree: true } });
+  assert.equal(again.data.results[0].ok, false, "already signed");
+});
+
+test("signing together without a saved signature leaves signature fields alone", async () => {
+  const sender = await newUser("Sender Two");
+  const me = await newUser("No Signature Yet");
+  const env = await draft(sender, me); // sender signs field f1, I fill in my name (f2)
+  const fields = [...env.fields, { id: "f3", type: "signature", signerId: "second", page: 1, x: 52, y: 82, w: 24, h: 8 }];
+  assert.equal((await call("PUT", `/api/envelopes/${env.id}`, { token: sender.token, body: { fields } })).status, 200);
+  assert.equal((await send(sender, env.id)).status, 200);
+  const inbox = await call("GET", "/api/inbox", { token: me.token });
+  const token = inbox.data.find((e) => e.id === env.id).signers.find((s) => s.email === me.email).token;
+
+  const res = await call("POST", "/api/sign-batch", { token: me.token, body: { tokens: [token], agree: true } });
+  assert.equal(res.data.signed, 0);
+  assert.equal(res.data.results[0].needsOwn, true);
+
+  // Adopting a signature in the request is enough.
+  const adopted = await call("POST", "/api/sign-batch", { token: me.token, body: { tokens: [token], agree: true, signature: PNG } });
+  assert.equal(adopted.data.signed, 1);
+  const after = await call("GET", `/api/envelopes/${env.id}`, { token: sender.token });
+  assert.equal(after.data.signers.find((s) => s.email === me.email).status, "signed");
+  assert.equal(after.data.status, "sent", "the sender still has to sign");
+});

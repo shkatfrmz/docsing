@@ -143,7 +143,15 @@ export default function Sign() {
 
   function applyValue(val) {
     if (!active) return;
-    setValues((prev) => ({ ...prev, [active.id]: val }));
+    // "Sign on every page": one signature fills the box and all its copies.
+    const group = active.repeatOf || active.id;
+    const isMark = active.type === "signature" || active.type === "initials";
+    const same = isMark ? (info.fields || []).filter((f) => (f.repeatOf || f.id) === group) : [active];
+    setValues((prev) => {
+      const next = { ...prev };
+      for (const f of same) next[f.id] = val;
+      return next;
+    });
   }
 
   function toggleCheckbox(f) {
@@ -279,10 +287,12 @@ export default function Sign() {
   const sameAccount = !!(user && user.email === invitedEmail);
 
   const canAct = !closed;
-  const filledCount = fields.filter((f) => values[f.id]).length;
+  // Every-page copies count as one with the box they repeat.
+  const listed = fields.filter((f) => !f.repeatOf);
+  const filledCount = listed.filter((f) => values[f.id]).length;
   // The next required field still empty, in reading order.
   const nextField = fields.find((f) => f.required !== false && !values[f.id]) || null;
-  const progress = fields.length ? Math.round((filledCount / fields.length) * 100) : 100;
+  const progress = listed.length ? Math.round((filledCount / listed.length) * 100) : 100;
   const isApprover = info.signer.role === "approver";
   const finishLabel = isApprover && !fields.length ? "Approve" : "Finish signing";
   const primaryLabel = busy ? "Submitting…" : nextField ? FIELD_ACTIONS[nextField.type] || "Next field" : finishLabel;
@@ -308,9 +318,9 @@ export default function Sign() {
   }
 
   const progressBar = (
-    <div className="sign-progress" aria-label={`${filledCount} of ${fields.length} fields filled`}>
+    <div className="sign-progress" aria-label={`${filledCount} of ${listed.length} fields filled`}>
       <div className="sign-progress-track"><div className="sign-progress-fill" style={{ width: `${progress}%` }} /></div>
-      <span>{fields.length ? `${filledCount} of ${fields.length} filled` : "Nothing to fill in"}</span>
+      <span>{listed.length ? `${filledCount} of ${listed.length} filled` : "Nothing to fill in"}</span>
     </div>
   );
 
@@ -426,7 +436,9 @@ export default function Sign() {
             <section>
               <h2 className="sign-side-title">Your fields</h2>
               <ol className="sign-steps">
-                {fields.map((f, i) => {
+                {/* A signature repeated on every page is listed once. */}
+                {fields.filter((f) => !f.repeatOf).map((f, i) => {
+                  const everyPage = fields.some((c) => c.repeatOf === f.id);
                   const filled = !!values[f.id];
                   const isNext = canAct && nextField && nextField.id === f.id;
                   return (
@@ -443,7 +455,7 @@ export default function Sign() {
                           ) : i + 1}
                         </span>
                         <span className="sign-step-text">
-                          <span className="sign-step-name">{fieldLabel(f.type)}</span>
+                          <span className="sign-step-name">{fieldLabel(f.type)}{everyPage ? " · every page" : ""}</span>
                           <span className="sign-step-state">
                             {filled ? "Done" : isNext ? "Up next · required" : f.required === false ? "Optional" : "Required"}
                           </span>

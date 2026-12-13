@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { useAuth } from "../auth.jsx";
 import PeopleInput from "../components/PeopleInput.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
-import { fieldLabel, recipientColor } from "../lib/fields.js";
+import { fieldLabel, recipientColor, withEveryPage } from "../lib/fields.js";
 import { COPY_CHOICES } from "../lib/verify.js";
 
 const FIELD_TYPES = [
@@ -61,6 +61,7 @@ export default function Prepare() {
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
   const [verifyCopies, setVerifyCopies] = useState("manual");
+  const [signEveryPage, setSignEveryPage] = useState(false);
   const [contacts, setContacts] = useState([]);
   const [currentSignerId, setCurrentSignerId] = useState("");
   const [placing, setPlacing] = useState(null);
@@ -86,7 +87,9 @@ export default function Prepare() {
       setTitle(data.title);
       setMessage(data.message || "");
       setSigners(list);
-      setFields(data.fields || []);
+      // Only the boxes the sender placed; the every-page copies are made from them.
+      setFields((data.fields || []).filter((f) => !f.repeatOf));
+      setSignEveryPage(!!data.signEveryPage);
       setCc(data.cc || []);
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
@@ -110,7 +113,14 @@ export default function Prepare() {
     signingOrder,
     expiresAt: expiresAt || null,
     verifyCopies,
-  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies]);
+    signEveryPage,
+  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies, signEveryPage]);
+
+  const pageCount = (env && env.pageCount) || 1;
+  // What the document shows: the placed boxes plus their every-page copies.
+  const shownFields = useMemo(() => withEveryPage(fields, signEveryPage, pageCount), [fields, signEveryPage, pageCount]);
+  // A copy stands for the box it repeats: moving or removing it changes that box.
+  const sourceId = (fid) => (shownFields.find((f) => f.id === fid) || {}).repeatOf || fid;
 
   // The first payload after loading is the saved state.
   const serialized = JSON.stringify(payload);
@@ -277,7 +287,7 @@ export default function Prepare() {
     try {
       if (dirty) await persist();
       const res = await api.rotate(id, { page, by });
-      setFields(res.fields || []);
+      setFields((res.fields || []).filter((f) => !f.repeatOf));
       setActiveId(null);
       savedPayload.current = "";
       setDocVersion((v) => v + 1);
@@ -537,6 +547,17 @@ export default function Prepare() {
                   </label>
                 ))}
               </div>
+              <label className="check-label every-page">
+                <input type="checkbox" checked={signEveryPage} onChange={(e) => setSignEveryPage(e.target.checked)} />
+                <span>
+                  <strong>Sign on every page</strong>
+                  <span className="meta" style={{ display: "block" }}>
+                    {pageCount > 1
+                      ? `Each signature and initials box is repeated on all ${pageCount} pages, in the same spot. Signers sign once and it fills every page.`
+                      : "This document has one page, so there's nothing to repeat."}
+                  </span>
+                </span>
+              </label>
             </section>
 
             {activeField && (
@@ -579,7 +600,7 @@ export default function Prepare() {
             </div>
             <PdfViewer
               src={`/api/envelopes/${id}/original?v=${docVersion}`}
-              fields={fields}
+              fields={shownFields}
               activeId={activeId}
               interactive
               pageTools={(page) => (
@@ -592,12 +613,12 @@ export default function Prepare() {
                 </>
               )}
               placing={!!placing}
-              onSelect={(f) => setActiveId(f.id)}
-              onMove={updateField}
-              onResize={updateField}
+              onSelect={(f) => setActiveId(f.repeatOf || f.id)}
+              onMove={(fid, patch) => updateField(sourceId(fid), patch)}
+              onResize={(fid, patch) => updateField(sourceId(fid), patch)}
               onPlace={({ page, x, y }) => placing && placeField({ ...placing, page, x, y })}
               onDropField={({ type, page, x, y }) => placeField({ type, signerId: currentSigner?.id, page, x, y })}
-              onDelete={removeField}
+              onDelete={(fid) => removeField(sourceId(fid))}
               colorFor={(f) => colorOf(f.signerId)}
               renderValue={(f) => `${fieldLabel(f.type)} · ${firstName(signers.find((s) => s.id === f.signerId))}`}
             />

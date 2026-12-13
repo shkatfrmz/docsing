@@ -180,6 +180,8 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
     signingOrder: !!env.signingOrder,
     currentSignerId: turn ? turn.id : null,
     verifyCopies: verification.copyMode(env.verifyCopies),
+    signEveryPage: !!env.signEveryPage,
+    pageCount: env.pageCount || null,
     verifyCode: env.verify ? env.verify.code : null,
     cc: (env.cc || []).map((c) => ({
       id: c.id,
@@ -1240,8 +1242,33 @@ function normalizeFields(fields, signers, pageCount) {
         h,
         required: f.required !== false,
         value: "",
+        ...(typeof f.repeatOf === "string" && /^[\w-]{1,64}$/.test(f.repeatOf) ? { repeatOf: f.repeatOf } : {}),
       };
     });
+}
+
+// "Sign on every page": each signature and initials box is repeated on every
+// other page in the same spot. The copies are made here from the boxes the
+// sender placed, have ids "<box id>-p<page>" and point back with repeatOf;
+// the signing page fills a box and its copies in one go.
+const EVERY_PAGE_TYPES = ["signature", "initials"];
+function applyEveryPage(env) {
+  const placed = (env.fields || []).filter((f) => !f.repeatOf);
+  const pages = Number(env.pageCount) || 1;
+  if (!env.signEveryPage || pages < 2) {
+    env.fields = placed;
+    return env;
+  }
+  const out = [];
+  for (const f of placed) {
+    out.push(f);
+    if (!EVERY_PAGE_TYPES.includes(f.type)) continue;
+    for (let page = 1; page <= pages; page++) {
+      if (page !== f.page) out.push({ ...f, id: `${f.id}-p${page}`, page, repeatOf: f.id, value: "" });
+    }
+  }
+  env.fields = out.slice(0, MAX_FIELDS);
+  return env;
 }
 
 function normalizeSigners(signers, existing) {
@@ -1283,7 +1310,8 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
   if (env.status !== "draft") {
     return res.status(400).json({ error: "Only draft envelopes can be edited" });
   }
-  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies } = req.body || {};
+  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage } = req.body || {};
+  if (typeof signEveryPage === "boolean") env.signEveryPage = signEveryPage;
   if (typeof title === "string") env.title = title.trim().slice(0, 200) || env.title;
   if (typeof message === "string") env.message = message.slice(0, 5000);
   if (typeof signingOrder === "boolean") env.signingOrder = signingOrder;
@@ -1300,7 +1328,9 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
     // Fields of removed recipients go with them.
     env.fields = normalizeFields(env.fields || [], env.signers, env.pageCount);
   }
-  if (Array.isArray(fields)) env.fields = normalizeFields(fields, env.signers, env.pageCount);
+  // Copies for "sign on every page" are made here, not taken from the browser.
+  if (Array.isArray(fields)) env.fields = normalizeFields(fields.filter((f) => !(f && f.repeatOf)), env.signers, env.pageCount);
+  applyEveryPage(env);
   const last = (env.audit || [])[env.audit.length - 1];
   const action = "Updated recipients and fields";
   if (last && last.actor === req.user.name && last.action === action) last.at = new Date().toISOString();
@@ -1375,6 +1405,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     message: env.message || "",
     signingOrder: !!env.signingOrder,
     verifyCopies: verification.copyMode(env.verifyCopies),
+    signEveryPage: !!env.signEveryPage,
     expiresAt: null,
     cc: (env.cc || []).map((c) => ({ ...c, id: uuid() })),
     signers: env.signers.map((s, i) => ({
@@ -1400,6 +1431,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     signerId: idMap[f.signerId] || copy.signers[0].id,
     value: "",
   }));
+  applyEveryPage(copy);
   addAudit(copy, req.user.name, `Duplicated from “${env.title}”`);
   store.saveEnvelope(copy);
   res.status(201).json(publicEnvelope(copy, { includeTokens: true, viewerEmail: req.user.email }));
@@ -1419,6 +1451,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
     pageCount: env.pageCount,
     message: env.message || "",
     signingOrder: !!env.signingOrder,
+    signEveryPage: !!env.signEveryPage,
     cc: (env.cc || []).map((c) => ({ name: c.name, email: c.email })),
     signers: env.signers.map((s, i) => ({
       name: s.name,
@@ -1426,7 +1459,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
       role: s.role,
       order: s.order || i + 1,
     })),
-    fields: (env.fields || []).map((f) => ({
+    fields: (env.fields || []).filter((f) => !f.repeatOf).map((f) => ({
       type: f.type,
       signerIndex: Math.max(0, env.signers.findIndex((s) => s.id === f.signerId)),
       page: f.page,
@@ -1462,6 +1495,7 @@ app.post("/api/templates/:id/use", auth, (req, res) => {
   });
   envelope.pageCount = tpl.pageCount;
   envelope.signingOrder = !!tpl.signingOrder;
+  envelope.signEveryPage = !!tpl.signEveryPage;
   envelope.cc = (tpl.cc || []).map((c) => ({ id: uuid(), name: c.name, email: c.email }));
   envelope.signers = (tpl.signers || []).map((s, i) => ({
     id: uuid(),
@@ -1494,6 +1528,7 @@ app.post("/api/templates/:id/use", auth, (req, res) => {
     envelope.signers,
     envelope.pageCount
   );
+  applyEveryPage(envelope);
   addAudit(envelope, req.user.name, `Started envelope from template “${tpl.title}”`);
   store.saveEnvelope(envelope);
   res.status(201).json(publicEnvelope(envelope, { includeTokens: true, viewerEmail: req.user.email }));

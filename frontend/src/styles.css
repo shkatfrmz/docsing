@@ -2231,3 +2231,5 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 .storage-facts dt { color: var(--muted); }
 .storage-facts dd { margin: 0; word-break: break-all; }
 .storage-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.check-label.every-page { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hairline); }

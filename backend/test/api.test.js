@@ -552,3 +552,50 @@ test("only an admin can see or move the file storage folder", async () => {
   assert.equal((await call("GET", "/api/settings/storage", { token: user.token })).status, 403);
   assert.equal((await call("PUT", "/api/settings/storage", { token: user.token, body: { folder: "C:\\x" } })).status, 403);
 });
+
+test("sign on every page repeats signature and initials boxes on each page", async () => {
+  const owner = await newUser("Every Page Owner");
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) pdf.addPage([612, 792]).drawText(`Page ${i + 1}`, { x: 50, y: 700 });
+  const form = new FormData();
+  form.append("file", new Blob([await pdf.save()], { type: "application/pdf" }), "three.pdf");
+  const up = await fetch(`${base}/api/envelopes`, { method: "POST", headers: { Authorization: `Bearer ${owner.token}` }, body: form });
+  const env = await up.json();
+  assert.equal(env.pageCount, 3);
+  const me = env.signers[0].id;
+  const fields = [
+    { id: "sig", type: "signature", signerId: me, page: 1, x: 60, y: 85, w: 25, h: 8 },
+    { id: "nm", type: "name", signerId: me, page: 1, x: 10, y: 85, w: 25, h: 6 },
+    // A copy sent by the browser is ignored: the server makes its own.
+    { id: "sig-p9", type: "signature", signerId: me, page: 2, x: 1, y: 1, w: 25, h: 8, repeatOf: "sig" },
+  ];
+  const on = await call("PUT", `/api/envelopes/${env.id}`, { token: owner.token, body: { fields, signEveryPage: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.data.signEveryPage, true);
+  const ids = on.data.fields.map((f) => `${f.id}@${f.page}`).sort();
+  assert.deepEqual(ids, ["nm@1", "sig-p2@2", "sig-p3@3", "sig@1"]);
+  const copy = on.data.fields.find((f) => f.id === "sig-p3");
+  assert.deepEqual([copy.x, copy.y, copy.repeatOf], [60, 85, "sig"]);
+
+  // Duplicating keeps the setting, with fresh ids for the copies.
+  const dup = await call("POST", `/api/envelopes/${env.id}/duplicate`, { token: owner.token });
+  assert.equal(dup.data.signEveryPage, true);
+  assert.equal(dup.data.fields.filter((f) => f.repeatOf).length, 2);
+  assert.ok(dup.data.fields.filter((f) => f.repeatOf).every((c) => dup.data.fields.some((f) => f.id === c.repeatOf)));
+
+  // Signing fills every copy; the signed PDF has the signature on all pages.
+  const sent = await send(owner, env.id);
+  assert.equal(sent.status, 200);
+  const token = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data.signers[0].token;
+  const values = { nm: "Every Page Owner", sig: PNG, "sig-p2": PNG, "sig-p3": PNG };
+  const signed = await call("POST", `/api/sign/${token}`, { body: { values } });
+  assert.equal(signed.status, 200);
+  const done = await call("GET", `/api/envelopes/${env.id}`, { token: owner.token });
+  assert.equal(done.data.status, "completed");
+
+  // Turning it off leaves only the boxes that were placed.
+  const env2 = dup.data;
+  const off = await call("PUT", `/api/envelopes/${env2.id}`, { token: owner.token, body: { signEveryPage: false } });
+  assert.equal(off.data.fields.length, 2);
+  assert.equal(off.data.fields.some((f) => f.repeatOf), false);
+});

@@ -2275,3 +2275,6 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 .batch-sig img.batch-initials { height: 40px; }
 .batch-agree { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; line-height: 1.4; }
 .batch-agree input { margin-top: 3px; }
+
+.panel-head-bar { justify-content: flex-end; padding: 8px 16px; }
+.panel-head-bar + .action-row, .panel-head-bar + .action-stack { border-top: 0; }

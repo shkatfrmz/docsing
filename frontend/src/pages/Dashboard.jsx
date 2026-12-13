@@ -230,6 +230,69 @@ export default function Dashboard() {
     </div>
   );
 
+  // Select all and Sign selected, for Home and the Needs my signature folder.
+  const batchActions = canBatch.length > 1 && (
+    <div className="panel-head-actions">
+      <label className="check-label">
+        <input
+          type="checkbox"
+          checked={chosen.length === canBatch.length}
+          onChange={(e) => togglePick(canBatch.map((env) => env.id), e.target.checked)}
+        />
+        Select all
+      </label>
+      <button type="button" className="btn btn-primary btn-sm" disabled={!chosen.length} onClick={() => setBatch(chosen)}>
+        Sign selected{chosen.length ? ` (${chosen.length})` : ""}
+      </button>
+    </div>
+  );
+
+  // Documents to sign, with same-subject ones stacked (see lib/batch.js).
+  function stackRows(items) {
+    return (
+      <>
+      {groupBySubject(items).map((group) => {
+        if (group.length === 1) return signRow(group[0]);
+        const key = subjectKey(group[0]);
+        const open = openGroups.has(key);
+        const ready = group.filter((env) => !env.own);
+        const allPicked = ready.length > 0 && ready.every((env) => picked.has(env.id));
+        return (
+          <div key={key} className={`action-stack${open ? " open" : ""}`}>
+            <div className="action-row action-stack-head">
+              <input
+                type="checkbox"
+                className="action-pick"
+                aria-label={`Select all ${group.length} ${groupLabel(group)} documents`}
+                disabled={!ready.length}
+                checked={allPicked}
+                onChange={(e) => togglePick(ready.map((env) => env.id), e.target.checked)}
+              />
+              <button type="button" className="action-stack-toggle" aria-expanded={open} onClick={() => toggleGroup(key)}>
+                <span className="action-stack-count">{group.length}</span>
+                <span className="action-row-text">
+                  <strong>{groupLabel(group)}</strong>
+                  <span>{group.length} documents{senders(group)}</span>
+                </span>
+                <Icon name="chevronDown" size={16} />
+              </button>
+              {ready.length > 0 && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setBatch(ready)}>
+                  Sign all{ready.length < group.length ? ` ${ready.length}` : ""}
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => toggleGroup(key)}>
+                {open ? "Hide" : "Sign one by one"}
+              </button>
+            </div>
+            {open && group.map((env) => signRow(env, { nested: true }))}
+          </div>
+        );
+      })}
+      </>
+    );
+  }
+
   const picker = (
     <input ref={fileRef} type="file" accept="application/pdf" hidden onChange={(e) => handleFile(e.target.files[0])} />
   );
@@ -331,6 +394,11 @@ export default function Dashboard() {
               <strong>{q ? "No matching documents" : folder.empty}</strong>
               <span>{q ? "Try a different title, name or email." : folder.emptyHint}</span>
             </div>
+          ) : folder.id === "action" ? (
+            <>
+              {batchActions && <div className="panel-head panel-head-bar">{batchActions}</div>}
+              {stackRows(signable.filter(match))}
+            </>
           ) : (
             envelopeTable
           )}
@@ -359,74 +427,10 @@ export default function Dashboard() {
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">Needs your signature</h2>
-                {canBatch.length > 1 && (
-                  <div className="panel-head-actions">
-                    <label className="check-label">
-                      <input
-                        type="checkbox"
-                        checked={chosen.length === canBatch.length}
-                        onChange={(e) => togglePick(canBatch.map((env) => env.id), e.target.checked)}
-                      />
-                      Select all
-                    </label>
-                    <button type="button" className="btn btn-primary btn-sm" disabled={!chosen.length} onClick={() => setBatch(chosen)}>
-                      Sign selected{chosen.length ? ` (${chosen.length})` : ""}
-                    </button>
-                  </div>
-                )}
+                {batchActions}
               </div>
-              {groupBySubject(signable).map((group) => {
-                if (group.length === 1) return signRow(group[0]);
-                const key = subjectKey(group[0]);
-                const open = openGroups.has(key);
-                const ready = group.filter((env) => !env.own);
-                const allPicked = ready.length > 0 && ready.every((env) => picked.has(env.id));
-                return (
-                  <div key={key} className={`action-stack${open ? " open" : ""}`}>
-                    <div className="action-row action-stack-head">
-                      <input
-                        type="checkbox"
-                        className="action-pick"
-                        aria-label={`Select all ${group.length} ${groupLabel(group)} documents`}
-                        disabled={!ready.length}
-                        checked={allPicked}
-                        onChange={(e) => togglePick(ready.map((env) => env.id), e.target.checked)}
-                      />
-                      <button type="button" className="action-stack-toggle" aria-expanded={open} onClick={() => toggleGroup(key)}>
-                        <span className="action-stack-count">{group.length}</span>
-                        <span className="action-row-text">
-                          <strong>{groupLabel(group)}</strong>
-                          <span>{group.length} documents{senders(group)}</span>
-                        </span>
-                        <Icon name="chevronDown" size={16} />
-                      </button>
-                      {ready.length > 0 && (
-                        <button type="button" className="btn btn-primary btn-sm" onClick={() => setBatch(ready)}>
-                          Sign all{ready.length < group.length ? ` ${ready.length}` : ""}
-                        </button>
-                      )}
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => toggleGroup(key)}>
-                        {open ? "Hide" : "Sign one by one"}
-                      </button>
-                    </div>
-                    {open && group.map((env) => signRow(env, { nested: true }))}
-                  </div>
-                );
-              })}
+              {stackRows(signable)}
             </section>
-          )}
-
-          {batch && (
-            <BatchSign
-              items={batch}
-              user={user}
-              onClose={() => setBatch(null)}
-              onDone={() => {
-                setBatch(null);
-                setPicked(new Set());
-                refresh();
-              }}
-            />
           )}
 
           <section className="panel">
@@ -478,6 +482,19 @@ export default function Dashboard() {
             )}
           </section>
         </>
+      )}
+
+      {batch && (
+        <BatchSign
+          items={batch}
+          user={user}
+          onClose={() => setBatch(null)}
+          onDone={() => {
+            setBatch(null);
+            setPicked(new Set());
+            refresh();
+          }}
+        />
       )}
     </div>
   );

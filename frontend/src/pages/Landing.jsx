@@ -84,7 +84,7 @@ export default function Landing() {
           <video controls playsInline preload="none" width="1920" height="1080" poster="/landing/how-to-poster.webp">
             <source src={TOUR_VIDEO} type="video/mp4" />
             <track kind="captions" src="/landing/docysign-how-to.vtt" srcLang="en" label="English" />
-            <a href={TOUR_VIDEO}>Download the two-minute tour (MP4, 3.7 MB)</a>
+            <a href={TOUR_VIDEO}>Download the tour (MP4, 8 MB)</a>
           </video>
         </figure>
       </section>

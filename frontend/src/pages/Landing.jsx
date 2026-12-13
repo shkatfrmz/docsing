@@ -6,6 +6,7 @@ import Logo from "../components/Logo.jsx";
 import FluentIcon from "../components/FluentIcon.jsx";
 
 const SAMPLE_PDF = "/landing/docysign-sample-signed.pdf";
+const TOUR_VIDEO = "/landing/docysign-how-to.mp4";
 
 export default function Landing() {
   const { user } = useAuth();
@@ -71,6 +72,21 @@ export default function Landing() {
           <h2>Proof built in</h2>
           <p>Every envelope keeps a record of who opened it, who signed it, when, and from which IP address.</p>
         </article>
+      </section>
+
+      <section className="lp-video" id="tour" aria-labelledby="tour-title">
+        <div className="lp-section-head">
+          <p className="lp-kicker">See it in action</p>
+          <h2 id="tour-title">A two-minute tour</h2>
+          <p className="lp-video-sub">How to send a document, sign it on a computer or a phone, and check it later.</p>
+        </div>
+        <figure className="lp-browser lp-video-frame">
+          <video controls playsInline preload="none" width="1920" height="1080" poster="/landing/how-to-poster.webp">
+            <source src={TOUR_VIDEO} type="video/mp4" />
+            <track kind="captions" src="/landing/docysign-how-to.vtt" srcLang="en" label="English" />
+            <a href={TOUR_VIDEO}>Download the two-minute tour (MP4, 3.7 MB)</a>
+          </video>
+        </figure>
       </section>
 
       <section className="lp-how" id="how-it-works">
@@ -157,6 +173,7 @@ export default function Landing() {
         </div>
         <nav aria-label="Footer" className="lp-footer-links">
           <a href="#product">Why DocySign</a>
+          <a href="#tour">Watch the tour</a>
           <a href="#how-it-works">How it works</a>
           <a href={SAMPLE_PDF} download>Sample signed PDF</a>
           {!user && <Link to="/login">Sign in</Link>}

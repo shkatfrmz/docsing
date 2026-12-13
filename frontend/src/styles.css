@@ -2001,6 +2001,11 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 .lp-pillars h2 { margin: 16px 0 6px; font-size: 18px; font-weight: 600; }
 .lp-pillars p { margin: 0; color: var(--body); line-height: 1.55; }
 
+.lp-video { padding: 0 32px 80px; }
+.lp-video-sub { margin: 10px 0 0; color: var(--body); }
+.lp-video-frame { max-width: 1040px; margin: 0 auto; }
+.lp-video-frame video { display: block; width: 100%; height: auto; background: #0f6cbd; }
+
 .lp-how { background: var(--canvas); padding: 80px 32px; }
 .lp-section-head { max-width: 1280px; margin: 0 auto 40px; text-align: center; }
 .lp-section-head h2 { margin: 0; font-size: clamp(26px, 3vw, 34px); font-weight: 600; }

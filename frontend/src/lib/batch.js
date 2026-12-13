@@ -15,11 +15,19 @@ function nameWords(env) {
   return new Set(names.flatMap((n) => String(n || "").split(/\s+/)).map(letters).filter(Boolean));
 }
 
-// The words of a title that say what the document is.
+// A word in a simple common form: "Timesheets" and "timesheet" match.
+const stem = (w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+
+// The words of a title that say what the document is. Anything with a digit
+// in it ("49", "W1", "1st", "2026-12") and single letters change from copy to
+// copy, so they are left out.
 function subjectWords(env) {
   const names = nameWords(env);
-  return String(env.title || "").split(/[^\p{L}\d]+/u).map(letters)
-    .filter((w) => w && !names.has(w) && !VARYING.has(w));
+  return String(env.title || "").split(/[^\p{L}\d]+/u)
+    .filter((w) => w && !/\d/.test(w))
+    .map(letters)
+    .filter((w) => w.length > 1 && !names.has(w) && !VARYING.has(w))
+    .map(stem);
 }
 
 /**
@@ -45,7 +53,8 @@ export function groupBySubject(list) {
 /** A short name for a group: its first title, keeping only the subject words. */
 export function groupLabel(list) {
   const keep = new Set(subjectWords(list[0]));
-  const label = String(list[0].title || "").split(/\s+/).filter((w) => keep.has(letters(w))).join(" ");
+  const label = String(list[0].title || "").split(/[\s_]+/)
+    .filter((w) => !/\d/.test(w) && keep.has(stem(letters(w)))).join(" ");
   return label || list[0].title;
 }
 

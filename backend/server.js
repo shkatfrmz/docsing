@@ -213,6 +213,7 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
     declineReason: env.declineReason || "",
     voidReason: env.voidReason || "",
     lastRemindedAt: env.lastRemindedAt || null,
+    reminderDays: env.reminderDays || 0,
     signingOrder: !!env.signingOrder,
     currentSignerId: turn ? turn.id : null,
     verifyCopies: verification.copyMode(env.verifyCopies),
@@ -358,6 +359,11 @@ async function notifySend(req, env, signers) {
   const targets = signers && signers.length ? signers : recipientsToNotify(env);
   if (!targets.length) return env;
   const { senderName, senderEmail } = senderOf(req, env);
+  // When each person was asked, so automatic reminders count from then.
+  const now = new Date().toISOString();
+  const ids = new Set(targets.map((s) => s.id));
+  env.signers.forEach((s) => { if (ids.has(s.id)) s.notifiedAt = now; });
+  store.saveEnvelope(env);
   store.addMail(targets.map((signer) =>
     requestEmail({ senderName, senderEmail, signer, envelope: env, origin })
   ));
@@ -498,6 +504,33 @@ function limiter(max, windowMs) {
   };
 }
 
+// New documents (uploads, samples, copies) per account, so one account can't
+// fill the server's disk.
+const draftLimiter = limiter(Number(process.env.DRAFTS_PER_HOUR) || 60, 60 * 60 * 1000);
+function limitDrafts(req, res, next) {
+  if (store.isAdmin(req.user) || draftLimiter(req.user.id)) return next();
+  res.status(429).json({ error: "You've added a lot of documents in the last hour. Wait a while and try again." });
+}
+
+// How many people an account may email signing requests to in 24 hours.
+// DocySign mails from the company's own address, so an account made on the
+// sign-up page (someone outside the company) gets a small allowance: enough
+// to send back a signed form, not enough to use DocySign to mail strangers.
+const SEND_LIMIT = Number(process.env.SEND_LIMIT_PER_DAY) || 300;
+const SEND_LIMIT_SELF_SIGNUP = Number(process.env.SEND_LIMIT_SELF_SIGNUP_PER_DAY) || 20;
+
+function sendAllowance(user) {
+  if (store.isAdmin(user)) return Infinity;
+  const linked = ["ldap", "entra"].includes(user.linkedSource);
+  return user.selfSignup && !linked ? SEND_LIMIT_SELF_SIGNUP : SEND_LIMIT;
+}
+
+function recipientsSentToday(userId, now = Date.now()) {
+  return store.listEnvelopes()
+    .filter((e) => e.ownerId === userId && e.sentAt && now - new Date(e.sentAt).getTime() < 24 * 60 * 60 * 1000)
+    .reduce((n, e) => n + e.signers.length + (e.cc || []).length, 0);
+}
+
 function escapeHtml(value) {
   return String(value || "")
     .replace(/&/g, "&amp;")
@@ -514,6 +547,12 @@ const SIGNUP_CODE_TRIES = 5;
 const pendingSignups = new Map();
 const signupLimiter = limiter(5, 60 * 60 * 1000);
 const signupConfirmLimiter = limiter(30, 15 * 60 * 1000);
+
+function signupBlockedAnswer(blocked) {
+  return blocked === "company"
+    ? { error: "This email belongs to a company account. Sign in with your company username and password instead.", company: true }
+    : { error: "An account with this email already exists. Sign in instead." };
+}
 
 function sweepPendingSignups() {
   const now = Date.now();
@@ -574,17 +613,9 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
   }
   if (password.length < MIN_PASSWORD) return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
   if (password.length > 1000) return res.status(400).json({ error: "Password is too long" });
-  if (store.getUserByEmail(email)) {
-    return res.status(400).json({ error: "An account with this email already exists. Sign in instead." });
-  }
   // Staff already have a company account: a second, password-only one would
   // not follow Active Directory.
-  if (await directory.ldapHasEmail(email)) {
-    return res.status(409).json({
-      error: "This email belongs to a company account. Sign in with your company username and password instead.",
-      company: true,
-    });
-  }
+  const blocked = store.getUserByEmail(email) ? "existing" : (await directory.ldapHasEmail(email)) ? "company" : "";
   // An optional signature drawn while signing up, saved for reuse.
   const signature = store.cleanMark(req.body.signature, "Signature") || undefined;
 
@@ -596,6 +627,7 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
   const link = req.body.signToken ? store.getByToken(String(req.body.signToken)) : null;
   const proven = !!(link && link.signer.email.toLowerCase() === email.toLowerCase());
   if (proven || store.countUsers() === 0 || !smtp.isConfigured(activeSmtp())) {
+    if (blocked) return res.status(blocked === "company" ? 409 : 400).json(signupBlockedAnswer(blocked));
     const user = store.createUser({ name, email, password, signature, selfSignup: true });
     const session = store.createSession(user.id);
     return res.status(201).json({ token: session.token, user: store.publicUser(user) });
@@ -616,6 +648,10 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
     hashed: { salt, passwordHash: store.hashPassword(password, salt) },
     codeHash: crypto.createHash("sha256").update(`${id}:${code}`).digest("hex"),
     attempts: 0,
+    // An address that already has an account answers like any other here, so
+    // the sign-up page can't be used to find out who has one. Only the person
+    // who can read that inbox learns it, when they type the code.
+    blocked,
   });
   let sent;
   try {
@@ -667,6 +703,7 @@ app.post("/api/auth/signup/confirm", (req, res) => {
     return res.status(400).json({ error: "That code isn't right. Check the email and try again." });
   }
   pendingSignups.delete(id);
+  if (pending.blocked) return res.status(pending.blocked === "company" ? 409 : 400).json(signupBlockedAnswer(pending.blocked));
   try {
     const user = store.createUser({ name: pending.name, email: pending.email, hashed: pending.hashed, signature: pending.signature, selfSignup: true });
     const session = store.createSession(user.id);
@@ -1308,6 +1345,7 @@ function newEnvelope(req, { title, file, fileName, message }) {
     status: "draft",
     message: message || "",
     signingOrder: false,
+    reminderDays: DEFAULT_REMINDER_DAYS,
     expiresAt: null,
     cc: [],
     signers: [{
@@ -1328,7 +1366,7 @@ function newEnvelope(req, { title, file, fileName, message }) {
   return envelope;
 }
 
-app.post("/api/envelopes/sample", auth, wrap(async (req, res) => {
+app.post("/api/envelopes/sample", auth, limitDrafts, wrap(async (req, res) => {
   const bytes = await createSampleContract();
   const filename = `${uuid()}.pdf`;
   fs.writeFileSync(path.join(uploadsDir(), filename), bytes);
@@ -1354,7 +1392,7 @@ app.post("/api/envelopes/sample", auth, wrap(async (req, res) => {
   res.status(201).json(publicEnvelope(envelope, { includeTokens: true, viewerEmail: req.user.email }));
 }));
 
-app.post("/api/envelopes", auth, upload.single("file"), wrap(async (req, res) => {
+app.post("/api/envelopes", auth, limitDrafts, upload.single("file"), wrap(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "PDF file is required" });
   let info;
   try {
@@ -1482,8 +1520,12 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
   if (env.status !== "draft") {
     return res.status(400).json({ error: "Only draft envelopes can be edited" });
   }
-  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage } = req.body || {};
+  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage, reminderDays } = req.body || {};
   if (typeof signEveryPage === "boolean") env.signEveryPage = signEveryPage;
+  if (reminderDays !== undefined) {
+    if (!REMINDER_CHOICES.includes(reminderDays)) return res.status(400).json({ error: "Choose how often to send reminders" });
+    env.reminderDays = reminderDays;
+  }
   if (typeof title === "string") env.title = title.trim().slice(0, 200) || env.title;
   if (typeof message === "string") env.message = message.slice(0, 5000);
   if (typeof signingOrder === "boolean") env.signingOrder = signingOrder;
@@ -1535,6 +1577,13 @@ app.post("/api/envelopes/:id/send", auth, wrap(async (req, res) => {
   if (env.status !== "draft") return res.status(400).json({ error: "Already sent" });
   const problem = sendProblem(env);
   if (problem) return res.status(400).json({ error: problem });
+  const allowance = sendAllowance(req.user);
+  const adding = env.signers.length + (env.cc || []).length;
+  if (recipientsSentToday(req.user.id) + adding > allowance) {
+    return res.status(429).json({
+      error: `You can send to ${allowance} people a day from this account, and this would go over. Try again tomorrow, or ask an admin.`,
+    });
+  }
   env.status = "sent";
   env.sentAt = new Date().toISOString();
   env.origin = requestOrigin(req);
@@ -1561,7 +1610,7 @@ app.post("/api/envelopes/:id/void", auth, wrap(async (req, res) => {
   res.json(publicEnvelope(env, { includeTokens: true, viewerEmail: req.user.email }));
 }));
 
-app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
+app.post("/api/envelopes/:id/duplicate", auth, limitDrafts, (req, res) => {
   const env = store.getEnvelope(req.params.id);
   if (!env) return res.status(404).json({ error: "Envelope not found" });
   if (!canView(env, req.user)) return res.status(403).json({ error: "Not allowed" });
@@ -1578,6 +1627,7 @@ app.post("/api/envelopes/:id/duplicate", auth, (req, res) => {
     signingOrder: !!env.signingOrder,
     verifyCopies: verification.copyMode(env.verifyCopies),
     signEveryPage: !!env.signEveryPage,
+    reminderDays: REMINDER_CHOICES.includes(env.reminderDays) ? env.reminderDays : DEFAULT_REMINDER_DAYS,
     expiresAt: null,
     cc: (env.cc || []).map((c) => ({ ...c, id: uuid() })),
     signers: env.signers.map((s, i) => ({
@@ -1624,6 +1674,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
     message: env.message || "",
     signingOrder: !!env.signingOrder,
     signEveryPage: !!env.signEveryPage,
+    reminderDays: REMINDER_CHOICES.includes(env.reminderDays) ? env.reminderDays : DEFAULT_REMINDER_DAYS,
     cc: (env.cc || []).map((c) => ({ name: c.name, email: c.email })),
     signers: env.signers.map((s, i) => ({
       name: s.name,
@@ -1656,7 +1707,7 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
   });
 });
 
-app.post("/api/templates/:id/use", auth, (req, res) => {
+app.post("/api/templates/:id/use", auth, limitDrafts, (req, res) => {
   const tpl = store.getTemplate(req.params.id);
   if (!tpl || tpl.ownerId !== req.user.id) return res.status(404).json({ error: "Template not found" });
   const envelope = newEnvelope(req, {
@@ -1668,6 +1719,7 @@ app.post("/api/templates/:id/use", auth, (req, res) => {
   envelope.pageCount = tpl.pageCount;
   envelope.signingOrder = !!tpl.signingOrder;
   envelope.signEveryPage = !!tpl.signEveryPage;
+  envelope.reminderDays = REMINDER_CHOICES.includes(tpl.reminderDays) ? tpl.reminderDays : DEFAULT_REMINDER_DAYS;
   envelope.cc = (tpl.cc || []).map((c) => ({ id: uuid(), name: c.name, email: c.email }));
   envelope.signers = (tpl.signers || []).map((s, i) => ({
     id: uuid(),
@@ -1817,6 +1869,12 @@ app.post("/api/envelopes/:id/remind", auth, wrap(async (req, res) => {
     return true;
   });
   if (!pending.length) return res.status(400).json({ error: "No pending recipients to remind" });
+  // One reminder an hour per person, however often the button is pressed.
+  const fresh = pending.filter((s) => Date.now() - lastEmailedAt(env, s) >= MANUAL_REMINDER_GAP_MS);
+  if (!fresh.length) {
+    return res.status(429).json({ error: "They were emailed less than an hour ago. Try again later." });
+  }
+  pending.splice(0, pending.length, ...fresh);
   const now = new Date().toISOString();
   env.lastRemindedAt = now;
   pending.forEach((s) => { s.lastRemindedAt = now; });
@@ -1825,6 +1883,81 @@ app.post("/api/envelopes/:id/remind", auth, wrap(async (req, res) => {
   env = await notifyRemind(req, env, pending);
   res.json(publicEnvelope(env, { includeTokens: true, viewerEmail: req.user.email }));
 }));
+
+// ---------------------------------------------------------- Automatic reminders
+// A sent envelope can remind whoever still has to sign every N days (the
+// sender picks N, or turns it off). Counted from the last email that person
+// got, whether the request, a reminder from the sender or an earlier
+// automatic one, so nobody gets two close together. Each person gets at most
+// AUTO_REMINDER_MAX of them, so a forgotten envelope can't mail someone forever.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REMINDER_CHOICES = [0, 1, 2, 3, 7];
+const DEFAULT_REMINDER_DAYS = 3;
+const AUTO_REMINDER_MAX = 5;
+const REMINDER_CHECK_MS = 60 * 60 * 1000;
+const MANUAL_REMINDER_GAP_MS = 60 * 60 * 1000;
+
+function lastEmailedAt(env, signer) {
+  const times = [signer.lastRemindedAt, signer.notifiedAt, env.sentAt]
+    .map((t) => (t ? new Date(t).getTime() : 0));
+  return Math.max(...times);
+}
+
+function remindersDue(env, now) {
+  if (env.status !== "sent" || !env.reminderDays) return [];
+  // No reminders once the envelope has passed its expiry date.
+  if (env.expiresAt && new Date(env.expiresAt).getTime() <= now) return [];
+  return recipientsToNotify(env).filter((s) =>
+    s.status === "pending"
+    && (s.autoReminders || 0) < AUTO_REMINDER_MAX
+    && now - lastEmailedAt(env, s) >= env.reminderDays * DAY_MS
+  );
+}
+
+let remindersRunning = false;
+async function runAutoReminders(now = Date.now()) {
+  if (remindersRunning) return { sent: 0 };
+  remindersRunning = true;
+  let sent = 0;
+  try {
+    for (const listed of store.listEnvelopes()) {
+      let env = expireIfNeeded(store.getEnvelope(listed.id));
+      if (!env) continue;
+      const due = remindersDue(env, now);
+      if (!due.length) continue;
+      // Links in the email need the site's address; without one, wait.
+      if (!appUrl() && !cleanOrigin(env.origin)) continue;
+      const at = new Date(now).toISOString();
+      const ids = new Set(due.map((s) => s.id));
+      env.signers.forEach((s) => {
+        if (!ids.has(s.id)) return;
+        s.lastRemindedAt = at;
+        s.autoReminders = (s.autoReminders || 0) + 1;
+      });
+      env.lastRemindedAt = at;
+      addAudit(env, "DocySign", `Sent an automatic reminder to ${due.map((s) => s.name || s.email).join(", ")}`);
+      store.saveEnvelope(env);
+      try {
+        await notifyRemind({}, env, env.signers.filter((s) => ids.has(s.id)));
+      } catch (err) {
+        console.error("Automatic reminder failed:", err.message);
+      }
+      sent += due.length;
+    }
+  } catch (err) {
+    console.error("Automatic reminders stopped:", err.message);
+  } finally {
+    remindersRunning = false;
+  }
+  return { sent };
+}
+
+function startReminderSchedule() {
+  const timer = setInterval(() => { runAutoReminders(); }, REMINDER_CHECK_MS);
+  timer.unref();
+  // A first check shortly after start, so a restart doesn't delay them an hour.
+  setTimeout(() => { runAutoReminders(); }, 60 * 1000).unref();
+}
 
 // Why this recipient cannot act on the envelope right now, or "".
 function closedReason(envelope, signer) {
@@ -2121,6 +2254,7 @@ async function start() {
     console.log(`DocySign API listening on ${PORT}`);
   });
   adsync.startSchedule();
+  startReminderSchedule();
   certificate.start();
   server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
@@ -2155,4 +2289,4 @@ async function start() {
 
 if (require.main === module) start();
 
-module.exports = { app };
+module.exports = { app, runAutoReminders };

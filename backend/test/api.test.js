@@ -14,7 +14,7 @@ delete process.env.SMTP_HOST;
 delete process.env.SMTP_USER;
 
 const { PDFDocument } = require("pdf-lib");
-const { app } = require("../server");
+const { app, runAutoReminders } = require("../server");
 const { createSampleContract } = require("../pdf");
 
 const DB = path.join(process.env.DOCYSIGN_DATA_DIR, "db.json");
@@ -699,4 +699,62 @@ test("passwords must be at least 8 characters", async () => {
   });
   assert.equal(res.status, 400);
   assert.match(res.data.error, /at least 8/);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const autoLines = (env) => env.audit.filter((a) => /automatic reminder/.test(a.action)).length;
+
+test("people who haven't signed get automatic reminders, a few days apart and at most five", async () => {
+  const owner = await newUser("Remind Owner");
+  const other = await newUser("Slow Signer");
+  const env = await draft(owner, other);
+  assert.equal(env.reminderDays, 3, "on by default, every 3 days");
+  assert.equal((await send(owner, env.id)).status, 200);
+  const start = Date.now();
+  const read = async () => (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+
+  await runAutoReminders(start + 2 * DAY);
+  assert.equal(autoLines(await read()), 0, "not before 3 days");
+  await runAutoReminders(start + 3 * DAY + 1000);
+  assert.equal(autoLines(await read()), 1);
+  await runAutoReminders(start + 4 * DAY);
+  assert.equal(autoLines(await read()), 1, "counted from the last email, not from sending");
+  for (let i = 2; i <= 8; i++) await runAutoReminders(start + i * 3 * DAY + i * 1000);
+  assert.equal(autoLines(await read()), 5, "never more than five");
+});
+
+test("automatic reminders can be turned off, and only offer the listed choices", async () => {
+  const owner = await newUser("Quiet Owner");
+  const other = await newUser("Quiet Signer");
+  const env = await draft(owner, other);
+  const bad = await call("PUT", `/api/envelopes/${env.id}`, { token: owner.token, body: { reminderDays: 5 } });
+  assert.equal(bad.status, 400);
+  const off = await call("PUT", `/api/envelopes/${env.id}`, { token: owner.token, body: { reminderDays: 0 } });
+  assert.equal(off.data.reminderDays, 0);
+  assert.equal((await send(owner, env.id)).status, 200);
+  await runAutoReminders(Date.now() + 30 * DAY);
+  const after = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+  assert.equal(autoLines(after), 0);
+});
+
+test("the Remind button emails each person at most once an hour", async () => {
+  const owner = await newUser("Eager Owner");
+  const other = await newUser("Busy Signer");
+  const env = await draft(owner, other);
+  assert.equal((await send(owner, env.id)).status, 200);
+  const res = await call("POST", `/api/envelopes/${env.id}/remind`, { token: owner.token, body: {} });
+  assert.equal(res.status, 429, "they were emailed moments ago");
+});
+
+test("an account made on the sign-up page can email only a few people a day", async () => {
+  const owner = await newUser("Outside Sender");
+  const other = await newUser("Some Recipient");
+  let last;
+  for (let i = 0; i < 11; i++) {
+    const env = await draft(owner, other);
+    last = await send(owner, env.id);
+    if (last.status !== 200) break;
+  }
+  assert.equal(last.status, 429, "20 people a day: the 11th two-person envelope is refused");
+  assert.match(last.data.error, /20 people a day/);
 });

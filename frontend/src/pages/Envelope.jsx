@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, downloadEnvelope } from "../api.js";
+import { reminderText } from "../lib/reminders.js";
 import { useAuth } from "../auth.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
 import MenuButton from "../components/MenuButton.jsx";
@@ -140,6 +141,7 @@ export default function Envelope() {
     env.status === "draft" ? `Created ${fullDate(env.createdAt)}` : `Sent${env.ownerName ? ` by ${env.ownerName}` : ""} ${fullDate(env.sentAt)}`,
     env.signingOrder ? "signing in order" : null,
     env.expiresAt && env.status === "sent" ? `expires ${shortDate(env.expiresAt)}` : null,
+    env.status === "sent" && env.reminderDays ? `automatic reminders ${reminderText(env.reminderDays).toLowerCase()}` : null,
   ].filter(Boolean).join(" · ");
 
   return (

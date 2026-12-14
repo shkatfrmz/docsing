@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api.js";
+import { reminderText } from "../lib/reminders.js";
 import { useAuth } from "../auth.jsx";
 import PeopleInput from "../components/PeopleInput.jsx";
 import PdfViewer from "../components/PdfViewer.jsx";
@@ -60,6 +61,7 @@ export default function Prepare() {
   const [cc, setCc] = useState([]);
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
+  const [reminderDays, setReminderDays] = useState(3);
   const [verifyCopies, setVerifyCopies] = useState("manual");
   const [signEveryPage, setSignEveryPage] = useState(false);
   const [contacts, setContacts] = useState([]);
@@ -93,6 +95,7 @@ export default function Prepare() {
       setCc(data.cc || []);
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
+      setReminderDays(typeof data.reminderDays === "number" ? data.reminderDays : 3);
       setVerifyCopies(data.verifyCopies || "manual");
       setCurrentSignerId(list[0].id);
       // A new document starts with recipients. A draft that already has
@@ -112,9 +115,10 @@ export default function Prepare() {
     cc,
     signingOrder,
     expiresAt: expiresAt || null,
+    reminderDays,
     verifyCopies,
     signEveryPage,
-  }), [title, message, signers, fields, cc, signingOrder, expiresAt, verifyCopies, signEveryPage]);
+  }), [title, message, signers, fields, cc, signingOrder, expiresAt, reminderDays, verifyCopies, signEveryPage]);
 
   const pageCount = (env && env.pageCount) || 1;
   // What the document shows: the placed boxes plus their every-page copies.
@@ -466,6 +470,15 @@ export default function Prepare() {
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
             />
+            <label className="label" htmlFor="prep-remind" style={{ marginTop: 12 }}>Remind people who haven't signed</label>
+            <select id="prep-remind" className="input" style={{ maxWidth: 240 }} value={reminderDays} onChange={(e) => setReminderDays(Number(e.target.value))}>
+              <option value={1}>Every day</option>
+              <option value={2}>Every 2 days</option>
+              <option value={3}>Every 3 days</option>
+              <option value={7}>Every week</option>
+              <option value={0}>Never</option>
+            </select>
+            <div className="hint">Sent by email until they sign, at most 5 times. You can still remind them yourself at any time.</div>
           </section>
         </div>
       )}
@@ -663,6 +676,7 @@ export default function Prepare() {
               <dt>Message</dt><dd>{message || "No message"}</dd>
               <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
               <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
+              <dt>Reminders</dt><dd>{reminderText(reminderDays)}</dd>
               <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).short}</dd>
             </dl>
           </section>

@@ -64,7 +64,11 @@ export default function Signup() {
       nav(safeNext(next), { replace: true });
     } catch (err) {
       setError(err.message);
-      if (/start again/i.test(err.message)) setPending(null);
+      // Back to the form, which has the sign-in link, when the address
+      // already has an account.
+      const taken = /already exists|company account/i.test(err.message);
+      setCompany(/company account/i.test(err.message));
+      if (taken || /start again/i.test(err.message)) setPending(null);
     } finally {
       setBusy(false);
     }

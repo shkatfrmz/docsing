@@ -169,6 +169,23 @@ test("a new account must confirm its email before it can see documents sent to i
   assert.equal(inbox.data.length, 1);
 });
 
+test("sign-up doesn't reveal which addresses already have an account", async () => {
+  const taken = await newUser("Already Here");
+  const from = "203.0.113.9";
+  const res = await call("POST", "/api/auth/signup", {
+    body: { name: "Curious Stranger", email: taken.email, password: "long-enough-1" },
+    from,
+  });
+  assert.equal(res.status, 202, "answers just like a new address");
+  // Only whoever reads that inbox learns the account exists.
+  const done = await call("POST", "/api/auth/signup/confirm", {
+    body: { signupId: res.data.signupId, code: signupCodeFor(taken.email) },
+    from,
+  });
+  assert.equal(done.status, 400);
+  assert.match(done.data.error, /already exists/);
+});
+
 test("a signer who signs up from their signing link needs no code", async () => {
   const owner = admin || (await newUser("First Admin"));
   const created = await call("POST", "/api/envelopes/sample", { token: owner.token });

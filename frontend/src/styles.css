@@ -2278,3 +2278,39 @@ body { background: var(--canvas); color: var(--ink); font-size: 14px; line-heigh
 
 .panel-head-bar { justify-content: flex-end; padding: 8px 16px; }
 .panel-head-bar + .action-row, .panel-head-bar + .action-stack { border-top: 0; }
+
+/* ---------------------------------------------------------------- Phones */
+
+@media (max-width: 720px) {
+  /* Under 16px, iPhones zoom the page in when a field is tapped, and stay zoomed. */
+  .input, .textarea, select, textarea,
+  input[type="text"], input[type="email"], input[type="password"], input[type="search"],
+  input[type="tel"], input[type="number"], input[type="date"] { font-size: 16px; }
+  /* Fingers need about 44px to hit a field or button. */
+  .input { min-height: 44px; }
+  .btn { min-height: 44px; }
+  .topbar .btn { min-height: 36px; }
+  .link-button { min-height: 44px; display: inline-flex; align-items: center; }
+
+  /* Verify page, usually opened by scanning the QR code on a signed PDF. */
+  .verify-page { padding: 16px 12px 48px; }
+  .verify-banner { gap: 14px; padding: 16px; }
+  .verify-seal { width: 40px; height: 40px; font-size: 22px; }
+  .verify-banner h1 { font-size: 21px; }
+  .verify-body { gap: 12px; margin-top: 12px; }
+  .verify-section { padding: 16px; }
+  .verify-section > .btn, .verify-section form > .btn, .verify-again .btn { width: 100%; }
+  .verify-fingerprint summary { min-height: 44px; display: flex; align-items: center; }
+  .verify-signers li { overflow-wrap: anywhere; }
+
+  /* Home: the "Needs your signature" header keeps its actions on one tidy row. */
+  .panel-head { padding: 0 16px 10px 0; }
+  .panel-head-actions { flex: 1 1 100%; justify-content: space-between; padding-left: 16px; }
+  .panel-head-bar { padding: 8px 16px; }
+}
+
+@media (max-width: 900px) {
+  /* The menu becomes a sideways strip: section labels only get in the way there. */
+  .side-heading { display: none; }
+  .side-link { min-height: 44px; }
+}

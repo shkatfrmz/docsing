@@ -30,8 +30,17 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => ({
     user,
     ready,
+    // Returns the new user, or { verify, signupId, email } when a code was
+    // emailed to confirm the address first (then call confirmSignup).
     async signup(body) {
       const res = await api.signup(body);
+      if (res.verify) return res;
+      setToken(res.token);
+      setUser(res.user);
+      return res.user;
+    },
+    async confirmSignup(body) {
+      const res = await api.signupConfirm(body);
       setToken(res.token);
       setUser(res.user);
       return res.user;

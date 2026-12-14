@@ -73,6 +73,9 @@ function ldapReady(s) {
   return !!(s.ldap.enabled && s.ldap.url && s.ldap.baseDn);
 }
 
+// Microsoft's shared tenants, which accept accounts from any organisation.
+const MULTI_TENANT = /^(common|organizations|consumers)$/i;
+
 function entraReady(s) {
   return !!(s.entra.enabled && s.entra.tenantId && s.entra.clientId && s.entra.clientSecret);
 }
@@ -130,6 +133,9 @@ function saveSettings(input) {
   const filter = text(ldap.userFilter);
   if (filter && !filter.includes("{{username}}")) {
     throw fail(400, "The user filter must contain {{username}}");
+  }
+  if (MULTI_TENANT.test(text(entra.tenantId))) {
+    throw fail(400, "Enter this company's own tenant ID (or domain). \"common\", \"organizations\" and \"consumers\" would let accounts from any organisation sign in.");
   }
   // A blank secret means "keep the one already saved".
   const keep = (value, old) => (value === undefined || value === "" ? old || "" : String(value));
@@ -554,6 +560,13 @@ async function entraFinish({ code, state }) {
   try {
     const guid = /^[0-9a-f-]{36}$/i;
     if (claims.aud !== cfg.clientId) throw fail(403, "That sign-in was issued for a different application.");
+    // "common", "organizations" and "consumers" accept accounts from any
+    // organisation, whose email addresses that organisation sets as it likes,
+    // so one could claim the address of someone here. Only this company's own
+    // tenant (its ID or domain) may sign people in.
+    if (MULTI_TENANT.test(String(cfg.tenantId || "").trim())) {
+      throw fail(403, "Microsoft sign-in is set to accept any organisation. An admin must enter this company's tenant ID in Admin > Sign-in.");
+    }
     if (guid.test(cfg.tenantId) && String(claims.tid || "").toLowerCase() !== cfg.tenantId.toLowerCase()) {
       throw fail(403, "That Microsoft account belongs to a different organisation.");
     }

@@ -172,7 +172,7 @@ const login = (email, password) => call("POST", "/api/auth/login", { body: { ema
 let admin;
 
 test("the first local account is the admin and can turn on directory sign-in", async () => {
-  const signup = await call("POST", "/api/auth/signup", { body: { name: "Local Admin", email: "root@example.com", password: "secret1" } });
+  const signup = await call("POST", "/api/auth/signup", { body: { name: "Local Admin", email: "root@example.com", password: "secret-1x" } });
   assert.equal(signup.status, 201);
   admin = signup.data.token;
   assert.deepEqual((await call("GET", "/api/auth/options")).data, { localSignup: true, ldap: false, entra: false });
@@ -239,8 +239,8 @@ test("wrong passwords, empty passwords, unknown users and outsiders are refused"
 });
 
 test("local accounts keep working, sign-up is closed, directory users cannot set a local password", async () => {
-  assert.equal((await login("root@example.com", "secret1")).status, 200);
-  const signup = await call("POST", "/api/auth/signup", { body: { name: "Walk In", email: "walkin@example.com", password: "secret1" } });
+  assert.equal((await login("root@example.com", "secret-1x")).status, 200);
+  const signup = await call("POST", "/api/auth/signup", { body: { name: "Walk In", email: "walkin@example.com", password: "secret-1x" } });
   assert.equal(signup.status, 403);
   const omar = await login("omar", "omar-pass");
   const change = await call("POST", "/api/auth/password", { token: omar.data.token, body: { currentPassword: "omar-pass", password: "newpass1" } });
@@ -254,14 +254,18 @@ test("sign-up sends company emails to their company account", async () => {
   try {
     // Nora is in Active Directory (though not in the DocySign group), by mail and by UPN.
     for (const email of ["nora@corp.example", "NORA@corp.example"]) {
-      const res = await call("POST", "/api/auth/signup", { body: { name: "Nora", email, password: "secret1" } });
+      const res = await call("POST", "/api/auth/signup", { body: { name: "Nora", email, password: "secret-1x" } });
       assert.equal(res.status, 409, email);
       assert.equal(res.data.company, true);
       assert.match(res.data.error, /company account/);
     }
     // Outside signers are welcome.
-    const guest = await call("POST", "/api/auth/signup", { body: { name: "Guest Signer", email: "guest@outside.example", password: "secret1" } });
+    const guest = await call("POST", "/api/auth/signup", { body: { name: "Guest Signer", email: "guest@outside.example", password: "secret-1x" } });
     assert.equal(guest.status, 201);
+    // ...but they can't look through the company directory or the staff list.
+    const found = await call("GET", "/api/people?q=om", { token: guest.data.token });
+    assert.equal(found.status, 200);
+    assert.deepEqual(found.data.people.filter((p) => p.source !== "contact"), []);
   } finally {
     await call("PUT", "/api/settings/auth", { token: admin, body: { ...current, localSignup: false } });
   }
@@ -281,7 +285,7 @@ test("an unreachable directory is reported as such, not as a wrong password", as
   const res = await login("omar", "omar-pass");
   assert.equal(res.status, 502);
   assert.match(res.data.error, /Could not reach the directory/);
-  assert.equal((await login("root@example.com", "secret1")).status, 200, "local admin can still get in to fix it");
+  assert.equal((await login("root@example.com", "secret-1x")).status, 200, "local admin can still get in to fix it");
   await call("PUT", "/api/settings/auth", { token: admin, body: { ...current, ldap: { ...current.ldap, url: ldapUrl } } });
   assert.equal((await login("omar", "omar-pass")).status, 200, "the saved service password was kept");
 });
@@ -351,6 +355,17 @@ test("Sign in with Microsoft: refusals", async () => {
   assert.equal(outside.back.searchParams.get("next"), null, "only paths inside the app are followed");
 });
 
+test("Microsoft sign-in can't be opened to every organisation", async () => {
+  for (const tenantId of ["common", "organizations", "Consumers"]) {
+    const res = await call("PUT", "/api/settings/auth", {
+      token: admin,
+      body: { entra: { enabled: true, tenantId, clientId: "client-1", clientSecret: "entra-secret" } },
+    });
+    assert.equal(res.status, 400, tenantId);
+    assert.match(res.data.error, /own tenant ID/);
+  }
+});
+
 test("the recipient picker suggests people from Active Directory, Entra ID, DocySign and contacts", async () => {
   const people = async (q, token = admin) => (await call("GET", `/api/people?q=${encodeURIComponent(q)}`, { token })).data;
 
@@ -394,8 +409,8 @@ test("the recipient picker suggests people from Active Directory, Entra ID, Docy
   graphAllowed = false;
   const denied = await people("lay");
   assert.match(denied.problems.join(" "), /User\.Read\.All/);
-  assert.equal((await call("POST", "/api/admin/users", { token: admin, body: { name: "Plain User", email: "plain@example.com", password: "secret1", role: "user" } })).status, 201);
-  const user = (await login("plain@example.com", "secret1")).data.token;
+  assert.equal((await call("POST", "/api/admin/users", { token: admin, body: { name: "Plain User", email: "plain@example.com", password: "secret-1x", role: "user" } })).status, 201);
+  const user = (await login("plain@example.com", "secret-1x")).data.token;
   const forUser = await people("om", user);
   assert.deepEqual(forUser.problems, []);
   assert.ok(forUser.people.some((p) => p.email === "omar@corp.example"), "Active Directory still answers");
@@ -580,7 +595,7 @@ test("a sync that finds nobody changes nothing, and only admins can sync", async
   await call("PUT", "/api/settings/auth", { token: admin, body: { ldap: { ...LDAP_SETTINGS, url: ldapUrl } } });
   assert.equal(current.ldap.hasBindPassword, true);
 
-  const user = (await login("plain@example.com", "secret1")).data.token;
+  const user = (await login("plain@example.com", "secret-1x")).data.token;
   assert.equal((await sync(user)).status, 403);
   assert.equal((await call("POST", "/api/settings/auth/ldap/sync")).status, 401);
 

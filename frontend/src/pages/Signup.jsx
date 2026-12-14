@@ -6,7 +6,7 @@ import SignatureCapture from "../components/SignatureCapture.jsx";
 
 // One screen: name, email, password and a signature, then Create account.
 export default function Signup() {
-  const { signup } = useAuth();
+  const { signup, confirmSignup } = useAuth();
   const [closed, setClosed] = useState(false);
 
   useEffect(() => {
@@ -26,6 +26,9 @@ export default function Signup() {
   const [error, setError] = useState("");
   const [company, setCompany] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Set once a code has been emailed to confirm the address.
+  const [pending, setPending] = useState(null);
+  const [code, setCode] = useState("");
 
   async function submit(e) {
     e.preventDefault();
@@ -37,7 +40,12 @@ export default function Signup() {
     }
     setBusy(true);
     try {
-      await signup({ name, email, password, signature });
+      const res = await signup({ name, email, password, signature });
+      if (res && res.verify) {
+        setPending(res);
+        setCode("");
+        return;
+      }
       nav(safeNext(next), { replace: true });
     } catch (err) {
       setError(err.message);
@@ -45,6 +53,55 @@ export default function Signup() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function confirm(e) {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      await confirmSignup({ signupId: pending.signupId, code });
+      nav(safeNext(next), { replace: true });
+    } catch (err) {
+      setError(err.message);
+      if (/start again/i.test(err.message)) setPending(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (pending) {
+    return (
+      <div className="auth-page">
+        <form className="auth-card" onSubmit={confirm}>
+          <div className="kicker">One more step</div>
+          <h1 className="serif">Check your email</h1>
+          <p className="meta">
+            We emailed a 6-digit code to <strong>{pending.email}</strong>. Type it here to finish creating your account. It works for 15 minutes.
+          </p>
+          <label className="label" htmlFor="su-code">Code</label>
+          <input
+            id="su-code"
+            className="input verify-code-input"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+            required
+            autoFocus
+          />
+          {error && <div className="error" role="alert">{error}</div>}
+          <button className="btn btn-primary" type="submit" disabled={busy || code.length !== 6} style={{ width: "100%", marginTop: 18 }}>
+            {busy ? "Checking…" : "Create account"}
+          </button>
+          <p className="meta" style={{ marginTop: 16 }}>
+            No email? Check your junk folder, or{" "}
+            <button type="button" className="link-button" onClick={() => { setPending(null); setError(""); }}>go back and check the address</button>.
+          </p>
+        </form>
+      </div>
+    );
   }
 
   const loginLink = `/login?email=${encodeURIComponent(email)}&next=${encodeURIComponent(next)}`;
@@ -76,8 +133,8 @@ export default function Signup() {
         <label className="label" htmlFor="su-email">Email</label>
         <input id="su-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required readOnly={!!invited.email} autoComplete="email" />
         <label className="label" htmlFor="su-pass">Password</label>
-        <input id="su-pass" className="input" type="password" minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" />
-        <div className="hint">At least 6 characters.</div>
+        <input id="su-pass" className="input" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" />
+        <div className="hint">At least 8 characters.</div>
         <div className="label" style={{ marginTop: 14 }}>Your signature</div>
         <SignatureCapture onChange={setSignature} name={name} />
         <div className="hint">Saved to your account, so signing a document takes one click.</div>

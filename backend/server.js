@@ -4,7 +4,8 @@ const cors = require("cors");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const { randomUUID: uuid } = require("crypto");
+const crypto = require("crypto");
+const { randomUUID: uuid } = crypto;
 const store = require("./store");
 const { createStorage } = require("./storage");
 const { stampEnvelope, createSampleContract, inspectPdf, sha256, rotatePages, rotateField } = require("./pdf");
@@ -60,6 +61,7 @@ function appUrl() {
   return savedAppUrl || ENV_APP_URL;
 }
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD = 8;
 
 
 function httpError(status, message) {
@@ -106,13 +108,47 @@ const upload = multer({
 // server or a local reverse proxy), so audit entries record the real client.
 app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
 app.disable("x-powered-by");
-app.use(cors());
+// The app and its API share one address, so other sites get no cross-origin
+// access. CORS_ORIGINS (comma-separated) allows named ones, e.g. for a
+// frontend served from elsewhere during development.
+const CORS_ORIGINS = String(process.env.CORS_ORIGINS || "").split(",").map((o) => cleanOrigin(o.trim())).filter(Boolean);
+if (CORS_ORIGINS.length) app.use(cors({ origin: CORS_ORIGINS }));
 // Text responses (the app's scripts, styles and API answers) go out
 // compressed: the PDF viewer's script alone shrinks from 1.4 MB to ~400 KB.
 app.use(compression());
-app.use((_req, res, next) => {
+
+// What pages may load and who may show them. Scripts come only from this
+// address; no other site may show DocySign in a frame, so a signing page
+// can't be hidden under someone else's buttons.
+const CONTENT_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  // Print opens the PDF in a hidden frame from a blob: address.
+  "frame-src 'self' blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Content-Security-Policy", CONTENT_POLICY);
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  // Browsers that reached DocySign over HTTPS keep using HTTPS. Behind a
+  // tunnel the request may arrive as plain HTTP, so an https:// site address
+  // counts too (browsers ignore this header on plain HTTP).
+  if (req.secure || /^https:\/\//i.test(appUrl() || "")) {
+    res.setHeader("Strict-Transport-Security", "max-age=15552000");
+  }
   next();
 });
 certificate.attach(app);
@@ -239,6 +275,8 @@ function requireAdmin(req, res, next) {
 function canView(env, user) {
   if (!user) return false;
   if (env.ownerId === user.id) return true;
+  // A draft is the sender's until it is sent.
+  if (env.status === "draft") return false;
   const email = user.email.toLowerCase();
   if (env.signers.some((s) => s.email.toLowerCase() === email)) return true;
   return (env.cc || []).some((c) => String(c.email || "").toLowerCase() === email);
@@ -441,23 +479,66 @@ function safeId(value) {
   return typeof value === "string" && /^[\w-]{1,64}$/.test(value) ? value : uuid();
 }
 
-// Failed logins per address and email, to slow down password guessing.
+// At most `max` uses per key within `windowMs`. Returns false once used up.
+function limiter(max, windowMs) {
+  const hits = new Map();
+  return (key) => {
+    const now = Date.now();
+    const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (list.length >= max) {
+      hits.set(key, list);
+      return false;
+    }
+    list.push(now);
+    hits.set(key, list);
+    if (hits.size > 10000) {
+      for (const [k, v] of hits) if (!v.some((t) => now - t < windowMs)) hits.delete(k);
+    }
+    return true;
+  };
+}
+
+function escapeHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Sign-ups waiting for the code emailed to their address. Kept in memory: a
+// restart only means asking for a new code.
+const SIGNUP_CODE_TTL_MS = 15 * 60 * 1000;
+const SIGNUP_CODE_TRIES = 5;
+const pendingSignups = new Map();
+const signupLimiter = limiter(5, 60 * 60 * 1000);
+const signupConfirmLimiter = limiter(30, 15 * 60 * 1000);
+
+function sweepPendingSignups() {
+  const now = Date.now();
+  for (const [id, p] of pendingSignups) if (now - p.at > SIGNUP_CODE_TTL_MS) pendingSignups.delete(id);
+}
+
+// Failed logins per address and email, to slow down password guessing, and
+// per address alone, so one address can't try many accounts.
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
+const LOGIN_MAX_FAILURES_PER_IP = 50;
 const loginFailures = new Map();
 
 function loginKey(req, email) {
   return `${req.ip}|${String(email).toLowerCase()}`;
 }
 
-function loginBlocked(key) {
+function loginBlocked(key, max = LOGIN_MAX_FAILURES) {
   const entry = loginFailures.get(key);
   if (!entry) return false;
   if (Date.now() - entry.first > LOGIN_WINDOW_MS) {
     loginFailures.delete(key);
     return false;
   }
-  return entry.count >= LOGIN_MAX_FAILURES;
+  return entry.count >= max;
 }
 
 function noteLoginFailure(key) {
@@ -491,7 +572,7 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
   if (!EMAIL_RE.test(email) || email.length > 254) {
     return res.status(400).json({ error: "Enter a valid email" });
   }
-  if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+  if (password.length < MIN_PASSWORD) return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
   if (password.length > 1000) return res.status(400).json({ error: "Password is too long" });
   if (store.getUserByEmail(email)) {
     return res.status(400).json({ error: "An account with this email already exists. Sign in instead." });
@@ -505,16 +586,102 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
     });
   }
   // An optional signature drawn while signing up, saved for reuse.
-  const user = store.createUser({ name, email, password, signature: req.body.signature });
-  const session = store.createSession(user.id);
-  res.status(201).json({ token: session.token, user: store.publicUser(user) });
+  const signature = store.cleanMark(req.body.signature, "Signature") || undefined;
+
+  // Documents are shared by email address, so an account must prove it owns
+  // its address before it can see them. A signing link for this address is
+  // proof (it was emailed there); otherwise a code is emailed. The very first
+  // account, which sets DocySign up, and a DocySign that can't send email yet
+  // need no code.
+  const link = req.body.signToken ? store.getByToken(String(req.body.signToken)) : null;
+  const proven = !!(link && link.signer.email.toLowerCase() === email.toLowerCase());
+  if (proven || store.countUsers() === 0 || !smtp.isConfigured(activeSmtp())) {
+    const user = store.createUser({ name, email, password, signature, selfSignup: true });
+    const session = store.createSession(user.id);
+    return res.status(201).json({ token: session.token, user: store.publicUser(user) });
+  }
+
+  if (!signupLimiter(req.ip) || !signupLimiter(`email:${email.toLowerCase()}`)) {
+    return res.status(429).json({ error: "Too many sign-up attempts. Wait a few minutes and try again." });
+  }
+  sweepPendingSignups();
+  const id = uuid();
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  const salt = crypto.randomBytes(16).toString("hex");
+  pendingSignups.set(id, {
+    at: Date.now(),
+    name,
+    email: email.toLowerCase(),
+    signature: signature || undefined,
+    hashed: { salt, passwordHash: store.hashPassword(password, salt) },
+    codeHash: crypto.createHash("sha256").update(`${id}:${code}`).digest("hex"),
+    attempts: 0,
+  });
+  let sent;
+  try {
+    sent = await smtp.sendMail(activeSmtp(), {
+      to: email.toLowerCase(),
+      toName: name,
+      subject: `Your DocySign code is ${code}`,
+      html: smtp.wrapHtml({
+        intro: "Confirm your email address",
+        title: `Your DocySign code is ${code}`,
+        greeting: `Hello ${escapeHtml(name)},`,
+        body: "Type this code on the sign-up page to finish creating your DocySign account. It works for 15 minutes. There is no link to click.",
+        details: [],
+        ctaLabel: "",
+        ctaHref: "",
+        footer: "If you didn't try to create a DocySign account, ignore this email. Nothing happens without the code.",
+      }),
+      text: `Your DocySign code is ${code}. Type it on the sign-up page. It works for 15 minutes.`,
+    });
+  } catch (err) {
+    sent = { sent: false, error: err.message };
+  }
+  if (!sent || !sent.sent) {
+    pendingSignups.delete(id);
+    return res.status(502).json({ error: "The code could not be emailed. Check the address, or try again later." });
+  }
+  res.status(202).json({ verify: true, signupId: id, email: email.toLowerCase() });
 }));
+
+// Step 2 of signing up: the emailed code. Creates the account and signs in.
+app.post("/api/auth/signup/confirm", (req, res) => {
+  if (!signupConfirmLimiter(req.ip)) {
+    return res.status(429).json({ error: "Too many attempts. Wait a few minutes and try again." });
+  }
+  const id = String((req.body && req.body.signupId) || "");
+  const typed = String((req.body && req.body.code) || "").replace(/\D/g, "");
+  const pending = pendingSignups.get(id);
+  if (!pending || Date.now() - pending.at > SIGNUP_CODE_TTL_MS) {
+    pendingSignups.delete(id);
+    return res.status(400).json({ error: "This code has expired. Start again to get a new one." });
+  }
+  const hash = crypto.createHash("sha256").update(`${id}:${typed}`).digest("hex");
+  if (hash !== pending.codeHash) {
+    pending.attempts += 1;
+    if (pending.attempts >= SIGNUP_CODE_TRIES) {
+      pendingSignups.delete(id);
+      return res.status(400).json({ error: "Too many wrong codes. Start again to get a new one." });
+    }
+    return res.status(400).json({ error: "That code isn't right. Check the email and try again." });
+  }
+  pendingSignups.delete(id);
+  try {
+    const user = store.createUser({ name: pending.name, email: pending.email, hashed: pending.hashed, signature: pending.signature, selfSignup: true });
+    const session = store.createSession(user.id);
+    res.status(201).json({ token: session.token, user: store.publicUser(user) });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
 
 app.post("/api/auth/login", wrap(async (req, res) => {
   const email = String(req.body.email || "").trim();
   const password = String(req.body.password || "");
   const key = loginKey(req, email);
-  if (loginBlocked(key)) {
+  const ipKey = `ip|${req.ip}`;
+  if (loginBlocked(key) || loginBlocked(ipKey, LOGIN_MAX_FAILURES_PER_IP)) {
     return res.status(429).json({ error: "Too many failed attempts. Wait 15 minutes and try again." });
   }
   // DocySign's own accounts first, then the company directory.
@@ -527,6 +694,7 @@ app.post("/api/auth/login", wrap(async (req, res) => {
   }
   if (!user) {
     noteLoginFailure(key);
+    noteLoginFailure(ipKey);
     return res.status(401).json({
       error: directory.ldapReady(settings) ? "Invalid username or password" : "Invalid email or password",
     });
@@ -957,7 +1125,7 @@ app.post("/api/admin/users", auth, requireAdmin, (req, res) => {
     if (!EMAIL_RE.test(email)) {
       return res.status(400).json({ error: "Enter a valid email" });
     }
-    if (password.length < 6) return res.status(400).json({ error: "Password must be at least 6 characters" });
+    if (password.length < MIN_PASSWORD) return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
     const user = store.createUser({ name, email, password, role });
     res.status(201).json(store.publicUser(user));
   } catch (err) {

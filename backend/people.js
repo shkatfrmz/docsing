@@ -28,13 +28,22 @@ async function searchPeople(user, query) {
   const problems = [];
   const lists = [];
 
+  // Company directories and the list of DocySign accounts are for staff. When
+  // a directory is set up, an account someone made for themselves on the
+  // sign-up page (a client who once signed something, say) sees only its own
+  // contacts, unless it has since signed in through the directory. Accounts
+  // an admin created, and directory accounts, are staff.
+  const directoryOn = directory.entraReady(settings) || directory.ldapReady(settings);
+  const staff = !directoryOn || store.isAdmin(user) || !user.selfSignup
+    || ["ldap", "entra"].includes(user.linkedSource);
+
   const contacts = store
     .listContacts(user.id)
     .filter((c) => !q || matches(q, c.name, c.email, c.company))
     .map((c) => ({ name: c.name, email: c.email, detail: c.company || "", source: "contact" }));
   lists.push(contacts);
 
-  if (q) {
+  if (q && staff) {
     lists.push(
       store
         .listUsers()
@@ -44,7 +53,7 @@ async function searchPeople(user, query) {
   }
 
   const lookups = [];
-  if (directory.entraReady(settings)) {
+  if (staff && directory.entraReady(settings)) {
     lookups.push(
       graph
         .searchPeople(settings.entra, q, LIMIT)
@@ -55,7 +64,7 @@ async function searchPeople(user, query) {
         })
     );
   }
-  if (q && directory.ldapReady(settings) && settings.ldap.bindDn) {
+  if (staff && q && directory.ldapReady(settings) && settings.ldap.bindDn) {
     lookups.push(
       directory
         .ldapSearchPeople(q, LIMIT)

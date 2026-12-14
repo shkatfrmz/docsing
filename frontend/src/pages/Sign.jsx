@@ -32,7 +32,8 @@ function QuickAccount({ token, invitedEmail, invitedName, signature }) {
     setError("");
     try {
       const mark = signature ? (keepSignature ? signature : "") : fresh;
-      await signup({ name, email: invitedEmail, password, signature: mark || undefined });
+      // The signing link proves this email is theirs, so no code is needed.
+      await signup({ name, email: invitedEmail, password, signature: mark || undefined, signToken: token });
     } catch (err) {
       setError(err.message);
       setCompany(/company account/i.test(err.message));
@@ -56,13 +57,13 @@ function QuickAccount({ token, invitedEmail, invitedName, signature }) {
         id="qa-pass"
         className="input"
         type="password"
-        minLength={6}
+        minLength={8}
         required
         autoComplete="new-password"
         value={password}
         onChange={(e) => setPassword(e.target.value)}
       />
-      <div className="hint">At least 6 characters.</div>
+      <div className="hint">At least 8 characters.</div>
       <div className="label" style={{ marginTop: 10 }}>Signature</div>
       {signature ? (
         <>

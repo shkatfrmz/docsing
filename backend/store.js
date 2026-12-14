@@ -4,6 +4,7 @@ const crypto = require("crypto");
 
 const DATA_DIR = process.env.DOCYSIGN_DATA_DIR || path.join(__dirname, "data");
 const STORE_FILE = path.join(DATA_DIR, "db.json");
+const MIN_PASSWORD = 8;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function empty() {
@@ -165,7 +166,9 @@ function getUserByEmail(email) {
   return own(peek().users.find((u) => u.email === key) || null);
 }
 
-function createUser({ name, email, password, role, signature }) {
+// `hashed` ({ salt, passwordHash }) is a password already hashed with
+// hashPassword, for an account created after its email was confirmed.
+function createUser({ name, email, password, role, signature, hashed, selfSignup }) {
   const data = read();
   const key = String(email || "").trim().toLowerCase();
   if (data.users.some((u) => u.email === key)) {
@@ -174,18 +177,20 @@ function createUser({ name, email, password, role, signature }) {
     throw err;
   }
   const mark = cleanMark(signature, "Signature");
-  const salt = crypto.randomBytes(16).toString("hex");
+  const salt = hashed ? hashed.salt : crypto.randomBytes(16).toString("hex");
   const firstUser = data.users.length === 0;
   const user = {
     id: crypto.randomUUID(),
     name: String(name || "").trim(),
     email: key,
     salt,
-    passwordHash: hashPassword(password, salt),
+    passwordHash: hashed ? hashed.passwordHash : hashPassword(password, salt),
     role: firstUser || role === "admin" ? "admin" : "user",
     createdAt: new Date().toISOString(),
   };
   if (mark) user.signature = mark;
+  // Made by the person on the sign-up page, not by an admin or a directory.
+  if (selfSignup) user.selfSignup = true;
   data.users.push(user);
   write(data);
   return user;
@@ -472,8 +477,8 @@ function verifyUser(email, password) {
 
 function setPassword(id, nextPassword) {
   const password = String(nextPassword || "");
-  if (password.length < 6) {
-    const err = new Error("Password must be at least 6 characters");
+  if (password.length < MIN_PASSWORD) {
+    const err = new Error(`Password must be at least ${MIN_PASSWORD} characters`);
     err.status = 400;
     throw err;
   }
@@ -809,6 +814,8 @@ function storageStatus() {
 }
 
 module.exports = {
+  cleanMark,
+  hashPassword,
   init,
   initWithRetry,
   close,

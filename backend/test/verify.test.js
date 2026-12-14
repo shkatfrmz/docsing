@@ -73,7 +73,13 @@ let counter = 0;
 async function newUser(name) {
   counter += 1;
   const email = `person${counter}@example.com`;
-  const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret1" } });
+  // Each from its own address, so sign-up limits don't get in the way.
+  const from = `198.51.100.${counter}`;
+  let res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret-1x" }, from });
+  if (res.status === 202) {
+    // Email is set up here, so the address is confirmed with an emailed code.
+    res = await call("POST", "/api/auth/signup/confirm", { body: { signupId: res.data.signupId, code: signupCodeFor(email) }, from });
+  }
   assert.equal(res.status, 201);
   const user = { token: res.data.token, email, name };
   if (!admin) admin = user; // the first account is the admin
@@ -108,6 +114,89 @@ function lastCodeFor(email) {
   const msg = [...received].reverse().find((m) => m.to.includes(email) && /confirmation code is \d{6}/.test(m.raw));
   return msg && msg.raw.match(/confirmation code is (\d{6})/)[1];
 }
+
+function signupCodeFor(email) {
+  const msg = [...received].reverse().find((m) => m.to.includes(email) && /DocySign code is \d{6}/.test(m.raw));
+  return msg && msg.raw.match(/DocySign code is (\d{6})/)[1];
+}
+
+test("a new account must confirm its email before it can see documents sent to it", async () => {
+  const owner = admin || (await newUser("First Admin"));
+  // The account someone tries to take over has a document waiting.
+  const created = await call("POST", "/api/envelopes/sample", { token: owner.token });
+  const [first] = created.data.signers;
+  await call("PUT", `/api/envelopes/${created.data.id}`, {
+    token: owner.token,
+    body: {
+      signers: [{ id: first.id, name: "Real Person", email: "real.person@example.com", role: "signer" }],
+      fields: [{ id: "s1", type: "name", signerId: first.id, page: 1, x: 8, y: 72, w: 24, h: 6 }],
+    },
+  });
+  assert.equal((await call("POST", `/api/envelopes/${created.data.id}/send`, { token: owner.token, body: {} })).status, 200);
+
+  const from = "203.0.113.7";
+  const start = await call("POST", "/api/auth/signup", {
+    body: { name: "Not Them", email: "Real.Person@example.com", password: "long-enough-1" },
+    from,
+  });
+  assert.equal(start.status, 202, "no account and no session until the code is typed");
+  assert.equal(start.data.token, undefined);
+  assert.equal((await call("POST", "/api/auth/login", { body: { email: "real.person@example.com", password: "long-enough-1" }, from })).status, 401);
+
+  const code = signupCodeFor("real.person@example.com");
+  assert.match(code, /^\d{6}$/, "the code goes to the address being claimed");
+  const wrong = await call("POST", "/api/auth/signup/confirm", { body: { signupId: start.data.signupId, code: code === "000000" ? "111111" : "000000" }, from });
+  assert.equal(wrong.status, 400);
+  for (let i = 0; i < 4; i++) {
+    await call("POST", "/api/auth/signup/confirm", { body: { signupId: start.data.signupId, code: "999999" === code ? "888888" : "999999" }, from });
+  }
+  const late = await call("POST", "/api/auth/signup/confirm", { body: { signupId: start.data.signupId, code }, from });
+  assert.equal(late.status, 400, "five wrong codes end the attempt");
+  assert.match(late.data.error, /start again/i);
+
+  // The real owner of the address gets in with the code from their inbox.
+  const again = await call("POST", "/api/auth/signup", {
+    body: { name: "Real Person", email: "real.person@example.com", password: "long-enough-1" },
+    from,
+  });
+  assert.equal(again.status, 202);
+  const done = await call("POST", "/api/auth/signup/confirm", {
+    body: { signupId: again.data.signupId, code: signupCodeFor("real.person@example.com") },
+    from,
+  });
+  assert.equal(done.status, 201);
+  const inbox = await call("GET", "/api/inbox", { token: done.data.token });
+  assert.equal(inbox.data.length, 1);
+});
+
+test("a signer who signs up from their signing link needs no code", async () => {
+  const owner = admin || (await newUser("First Admin"));
+  const created = await call("POST", "/api/envelopes/sample", { token: owner.token });
+  const [first] = created.data.signers;
+  await call("PUT", `/api/envelopes/${created.data.id}`, {
+    token: owner.token,
+    body: {
+      signers: [{ id: first.id, name: "Link Holder", email: "link.holder@example.com", role: "signer" }],
+      fields: [{ id: "s1", type: "name", signerId: first.id, page: 1, x: 8, y: 72, w: 24, h: 6 }],
+    },
+  });
+  const sent = await call("POST", `/api/envelopes/${created.data.id}/send`, { token: owner.token, body: {} });
+  const signToken = sent.data.signers[0].token;
+
+  // Someone else's link proves nothing about this address.
+  const other = await call("POST", "/api/auth/signup", {
+    body: { name: "Other", email: "other.person@example.com", password: "long-enough-1", signToken },
+    from: "203.0.113.8",
+  });
+  assert.equal(other.status, 202);
+
+  const res = await call("POST", "/api/auth/signup", {
+    body: { name: "Link Holder", email: "link.holder@example.com", password: "long-enough-1", signToken },
+    from: "203.0.113.8",
+  });
+  assert.equal(res.status, 201);
+  assert.ok(res.data.token);
+});
 
 test("codes are read however they are typed, emails are masked", () => {
   assert.equal(normalizeCode("ds-7k4p 92xm-qh3t"), "DS-7K4P-92XM-QH3T");

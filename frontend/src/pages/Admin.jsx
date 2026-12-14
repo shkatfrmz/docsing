@@ -80,7 +80,7 @@ export default function Admin() {
   }
 
   async function resetPassword(id, name) {
-    const password = window.prompt(`New password for ${name} (min 6 characters)`);
+    const password = window.prompt(`New password for ${name} (min 8 characters)`);
     if (!password) return;
     setError("");
     setOk("");
@@ -197,7 +197,7 @@ export default function Admin() {
                 type="password"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                minLength={6}
+                minLength={8}
                 required
               />
               <label className="label" style={{ marginTop: 12 }}>Role</label>

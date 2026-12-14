@@ -54,7 +54,7 @@ let counter = 0;
 async function newUser(name = "Test User") {
   counter += 1;
   const email = `user${counter}@example.com`;
-  const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret1" } });
+  const res = await call("POST", "/api/auth/signup", { body: { name, email, password: "secret-1x" } });
   assert.equal(res.status, 201);
   return { token: res.data.token, email, name, id: res.data.user.id, role: res.data.user.role };
 }
@@ -110,6 +110,9 @@ test("documents are only served to people on the envelope", async () => {
   const mine = await call("GET", `/api/envelopes/${env.id}/file`, { token: owner.token });
   assert.equal(mine.status, 200);
   assert.equal(mine.data.subarray(0, 5).toString(), "%PDF-");
+  const early = await call("GET", `/api/envelopes/${env.id}/file`, { token: signer.token });
+  assert.equal(early.status, 403, "a draft is the sender's until it is sent");
+  assert.equal((await send(owner, env.id)).status, 200);
   const theirs = await call("GET", `/api/envelopes/${env.id}/file`, { token: signer.token });
   assert.equal(theirs.status, 200);
 });
@@ -224,7 +227,7 @@ test("email links use the sender's address, never one supplied by a signer", asy
 
 test("an admin can set the site address that email links use", async () => {
   // user1 is the first account, so the admin.
-  const login = await call("POST", "/api/auth/login", { body: { email: "user1@example.com", password: "secret1" } });
+  const login = await call("POST", "/api/auth/login", { body: { email: "user1@example.com", password: "secret-1x" } });
   assert.equal(login.status, 200);
   const admin = login.data.token;
   const owner = await newUser("Owner Site");
@@ -369,11 +372,11 @@ test("an expiry date lasts through the end of that day, and a past date cannot b
 
 test("changing a password signs out other devices", async () => {
   const user = await newUser("Password Person");
-  const second = await call("POST", "/api/auth/login", { body: { email: user.email, password: "secret1" } });
+  const second = await call("POST", "/api/auth/login", { body: { email: user.email, password: "secret-1x" } });
   assert.equal(second.status, 200);
   const changed = await call("POST", "/api/auth/password", {
     token: user.token,
-    body: { currentPassword: "secret1", password: "secret2" },
+    body: { currentPassword: "secret-1x", password: "secret-2x" },
   });
   assert.equal(changed.status, 200);
   assert.equal((await call("GET", "/api/auth/me", { token: user.token })).status, 200);
@@ -383,7 +386,7 @@ test("changing a password signs out other devices", async () => {
 
 test("a signature drawn at sign-up is saved with the account", async () => {
   const res = await call("POST", "/api/auth/signup", {
-    body: { name: "Signer Sam", email: "sam-signs@example.com", password: "secret1", signature: PNG },
+    body: { name: "Signer Sam", email: "sam-signs@example.com", password: "secret-1x", signature: PNG },
   });
   assert.equal(res.status, 201);
   assert.equal(res.data.user.hasSignature, true);
@@ -391,7 +394,7 @@ test("a signature drawn at sign-up is saved with the account", async () => {
   assert.equal(saved.data.signature, PNG);
 
   const again = await call("POST", "/api/auth/signup", {
-    body: { name: "Signer Sam", email: "SAM-signs@example.com", password: "secret1" },
+    body: { name: "Signer Sam", email: "SAM-signs@example.com", password: "secret-1x" },
   });
   assert.equal(again.status, 400);
   assert.match(again.data.error, /already exists/);
@@ -400,14 +403,14 @@ test("a signature drawn at sign-up is saved with the account", async () => {
 test("sign-up refuses anything but a drawn PNG as a signature", async () => {
   for (const signature of ["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4=", `${PNG}"onerror="x`]) {
     const res = await call("POST", "/api/auth/signup", {
-      body: { name: "Bad Mark", email: `bad${counter++}@example.com`, password: "secret1", signature },
+      body: { name: "Bad Mark", email: `bad${counter++}@example.com`, password: "secret-1x", signature },
     });
     assert.equal(res.status, 400, signature);
     assert.match(res.data.error, /drawn image/);
   }
   const huge = `data:image/png;base64,${"A".repeat(500 * 1024)}`;
   const big = await call("POST", "/api/auth/signup", {
-    body: { name: "Big Mark", email: "big-mark@example.com", password: "secret1", signature: huge },
+    body: { name: "Big Mark", email: "big-mark@example.com", password: "secret-1x", signature: huge },
   });
   assert.equal(big.status, 400);
   assert.match(big.data.error, /too large/);
@@ -438,7 +441,7 @@ test("repeated failed logins are slowed down", async () => {
     last = await call("POST", "/api/auth/login", { body: { email: user.email, password: "wrong" } });
   }
   assert.equal(last.status, 429);
-  const right = await call("POST", "/api/auth/login", { body: { email: user.email, password: "secret1" } });
+  const right = await call("POST", "/api/auth/login", { body: { email: user.email, password: "secret-1x" } });
   assert.equal(right.status, 429, "the block also covers the right password until it lifts");
 });
 
@@ -447,7 +450,7 @@ test("a damaged data file is reported, not replaced with an empty one", async ()
   try {
     fs.writeFileSync(DB, "{ this is not json");
     const res = await call("POST", "/api/auth/signup", {
-      body: { name: "Late Comer", email: "late@example.com", password: "secret1" },
+      body: { name: "Late Comer", email: "late@example.com", password: "secret-1x" },
     });
     assert.equal(res.status, 500);
     assert.match(res.data.error, /could not be read/);
@@ -679,4 +682,21 @@ test("signing together without a saved signature leaves signature fields alone",
   const after = await call("GET", `/api/envelopes/${env.id}`, { token: sender.token });
   assert.equal(after.data.signers.find((s) => s.email === me.email).status, "signed");
   assert.equal(after.data.status, "sent", "the sender still has to sign");
+});
+
+test("pages carry security headers, and other sites get no cross-origin access", async () => {
+  const res = await fetch(`${base}/api/health`, { headers: { Origin: "https://evil.example" } });
+  assert.equal(res.headers.get("x-frame-options"), "DENY");
+  assert.match(res.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  assert.match(res.headers.get("content-security-policy"), /script-src 'self'/);
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(res.headers.get("access-control-allow-origin"), null);
+});
+
+test("passwords must be at least 8 characters", async () => {
+  const res = await call("POST", "/api/auth/signup", {
+    body: { name: "Short Pass", email: "short-pass@example.com", password: "seven77" },
+  });
+  assert.equal(res.status, 400);
+  assert.match(res.data.error, /at least 8/);
 });

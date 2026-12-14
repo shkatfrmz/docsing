@@ -110,6 +110,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  signupConfirm: (body) =>
+    request("/api/auth/signup/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   login: (body) =>
     request("/api/auth/login", {
       method: "POST",

@@ -346,6 +346,51 @@ async function deliver(env, line, send) {
   return recordNotice(env, smtpAuditLine(results, line));
 }
 
+// Emails that follow a signature or a decline go out after the person has
+// their answer, a few at a time, so signing (one document or fifty) never
+// waits on the mail server. Each one still records how it went in the
+// envelope's audit trail.
+const MAIL_AT_ONCE = 3;
+const mailQueue = [];
+let mailRunning = 0;
+let mailWaiters = [];
+
+function sendLater(label, task) {
+  mailQueue.push({ label, task });
+  pumpMail();
+}
+
+function pumpMail() {
+  while (mailRunning < MAIL_AT_ONCE && mailQueue.length) {
+    const { label, task } = mailQueue.shift();
+    mailRunning += 1;
+    Promise.resolve()
+      .then(task)
+      .catch((err) => console.error(`${label} failed:`, err.message))
+      .finally(() => {
+        mailRunning -= 1;
+        pumpMail();
+        if (!mailRunning && !mailQueue.length) {
+          const waiters = mailWaiters;
+          mailWaiters = [];
+          waiters.forEach((done) => done());
+        }
+      });
+  }
+}
+
+// Resolves once every queued email has been sent (or has failed).
+function mailSettled() {
+  if (!mailRunning && !mailQueue.length) return Promise.resolve();
+  return new Promise((resolve) => mailWaiters.push(resolve));
+}
+
+// What the emails need from the request once it has been answered: the site's
+// address. Never the signed-in person, who is the signer here, not the sender.
+function mailRequest(req) {
+  return { headers: { ...req.headers }, protocol: req.protocol, get: (name) => req.get(name) };
+}
+
 function senderOf(req, env) {
   const owner = store.getUser(env.ownerId);
   return {
@@ -687,6 +732,11 @@ app.post("/api/auth/signup/confirm", (req, res) => {
     return res.status(429).json({ error: "Too many attempts. Wait a few minutes and try again." });
   }
   const id = String((req.body && req.body.signupId) || "");
+  // Codes emailed before an admin closed sign-up no longer make accounts.
+  if (!directory.publicOptions().localSignup) {
+    pendingSignups.delete(id);
+    return res.status(403).json({ error: "Sign-up is turned off. Sign in with your company account instead." });
+  }
   const typed = String((req.body && req.body.code) || "").replace(/\D/g, "");
   const pending = pendingSignups.get(id);
   if (!pending || Date.now() - pending.at > SIGNUP_CODE_TTL_MS) {
@@ -792,6 +842,15 @@ app.get("/api/settings/auth", auth, requireAdmin, (_req, res) => {
 
 app.put("/api/settings/auth", auth, requireAdmin, (req, res) => {
   res.json({ ...directory.saveSettings(req.body), defaultUserFilter: directory.DEFAULT_USER_FILTER, sync: store.getDirectorySync() });
+});
+
+// The Admin switch for public sign-up. Existing accounts keep working either way.
+app.put("/api/settings/auth/signup", auth, requireAdmin, (req, res) => {
+  const open = req.body && req.body.open;
+  if (typeof open !== "boolean") return res.status(400).json({ error: "Say whether sign-up is open" });
+  const view = directory.setLocalSignup(open);
+  console.log(`DocySign: public sign-up turned ${open ? "on" : "off"} by ${req.user.email}`);
+  res.json({ ...view, defaultUserFilter: directory.DEFAULT_USER_FILTER, sync: store.getDirectorySync() });
 });
 
 // Creates, updates and disables accounts to match Active Directory.
@@ -2011,7 +2070,8 @@ app.post("/api/sign/:token/decline", exclusive(async (req, res, found) => {
     `${reason ? `Declined to sign. Reason: ${reason}` : "Declined to sign"} (IP ${clientInfo(req).ip})`
   );
   store.saveEnvelope(envelope);
-  envelope = await notifyDeclined(req, envelope, signer, reason);
+  const from = mailRequest(req);
+  sendLater("Emailing the decline notice", () => notifyDeclined(from, envelope, signer, reason));
   res.json({ ok: true, declined: true, status: envelope.status });
 }));
 
@@ -2095,11 +2155,18 @@ async function signAs(req, found, values, how = "") {
   }
 
   store.saveEnvelope(envelope);
+  const from = mailRequest(req);
+  const id = envelope.id;
   if (allDone) {
-    envelope = await notifyCompleted(req, envelope);
+    sendLater("Emailing the completed PDF", () => notifyCompleted(from, store.getEnvelope(id) || envelope));
   } else if (envelope.signingOrder) {
-    const next = currentSigner(envelope);
-    if (next) envelope = await notifySend(req, envelope, [next]);
+    const nextId = (currentSigner(envelope) || {}).id;
+    // Asks the next person, on the latest copy, if it is still their turn.
+    if (nextId) sendLater("Emailing the next signer", () => {
+      const latest = store.getEnvelope(id);
+      const next = latest && latest.status === "sent" ? currentSigner(latest) : null;
+      return next && next.id === nextId ? notifySend(from, latest, [next]) : null;
+    });
   }
   return { ok: true, completed: allDone, signerStatus: "signed" };
 }
@@ -2146,7 +2213,9 @@ app.post("/api/sign-batch", auth, wrap(async (req, res) => {
     name: "",
   };
   // The audit trail says it was signed from the list, not page by page.
-  const how = tokens.length > 1 ? `, one of ${tokens.length} signed together` : ", signed from the Home list";
+  // The page sends a long list a few at a time and says how long it was.
+  const total = Number.isInteger(body.total) && body.total >= tokens.length && body.total <= 500 ? body.total : tokens.length;
+  const how = total > 1 ? `, one of ${total} signed together` : ", signed from the Home list";
 
   const results = [];
   for (const token of tokens) {
@@ -2289,4 +2358,4 @@ async function start() {
 
 if (require.main === module) start();
 
-module.exports = { app, runAutoReminders };
+module.exports = { app, runAutoReminders, mailSettled };

@@ -140,7 +140,9 @@ function saveSettings(input) {
   // A blank secret means "keep the one already saved".
   const keep = (value, old) => (value === undefined || value === "" ? old || "" : String(value));
   store.saveAuthSettings({
-    localSignup: body.localSignup !== false,
+    // Kept as it is unless this request says otherwise: Admin turns it on
+    // and off with its own switch.
+    localSignup: typeof body.localSignup === "boolean" ? body.localSignup : current.localSignup,
     ldap: {
       enabled: !!ldap.enabled,
       url,
@@ -622,12 +624,20 @@ function redeemHandoff(code) {
   return entry.sessionToken;
 }
 
+// Opens or closes sign-up with an email and password, and changes nothing else.
+function setLocalSignup(open) {
+  const saved = store.getAuthSettings() || {};
+  store.saveAuthSettings({ ...saved, localSignup: !!open });
+  return adminView();
+}
+
 module.exports = {
   DEFAULT_USER_FILTER,
   getSettings,
   publicOptions,
   adminView,
   saveSettings,
+  setLocalSignup,
   ldapReady,
   entraReady,
   ldapAuthenticate,

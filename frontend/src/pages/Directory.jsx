@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 
 const EMPTY = {
-  localSignup: true,
   ldap: {
     enabled: false,
     url: "",
@@ -33,11 +32,29 @@ export default function Directory() {
   const [sync, setSync] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
+  const [signupOpen, setSignupOpen] = useState(null);
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [signupError, setSignupError] = useState("");
+
+  // Saved the moment it is switched, apart from the rest of this page.
+  async function toggleSignup() {
+    const open = !signupOpen;
+    setSignupBusy(true);
+    setSignupError("");
+    try {
+      const data = await api.setSignupOpen(open);
+      setSignupOpen(data.localSignup !== false);
+    } catch (err) {
+      setSignupError(err.message);
+    } finally {
+      setSignupBusy(false);
+    }
+  }
 
   function load(data) {
     setSync(data.sync || null);
+    setSignupOpen(data.localSignup !== false);
     setForm({
-      localSignup: data.localSignup !== false,
       ldap: { ...EMPTY.ldap, ...data.ldap, bindPassword: "" },
       entra: { ...EMPTY.entra, ...data.entra, clientSecret: "" },
     });
@@ -111,6 +128,37 @@ export default function Directory() {
 
   return (
     <>
+    <div className="card settings-card" style={{ marginBottom: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h3 className="serif" style={{ margin: 0 }}>Public sign-up</h3>
+          <p className="meta" style={{ margin: "4px 0 0" }}>
+            {signupOpen === null
+              ? "Loading…"
+              : signupOpen
+                ? "On: anyone can create an account with an email and password (confirmed with an emailed code)."
+                : "Off: no new accounts from the sign-up page. Only accounts you create, or company accounts, can sign in."}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!!signupOpen}
+          aria-label="Public sign-up"
+          className={`btn btn-sm ${signupOpen ? "btn-ghost" : "btn-primary"}`}
+          onClick={toggleSignup}
+          disabled={signupOpen === null || signupBusy}
+        >
+          {signupBusy ? "Saving…" : signupOpen ? "Turn off" : "Turn on"}
+        </button>
+      </div>
+      <p className="hint" style={{ marginTop: 8 }}>
+        Takes effect at once. Turning it off doesn't touch existing accounts, including yours, and people who receive a
+        signing link still sign without an account.
+      </p>
+      {signupError && <div className="error" role="alert">{signupError}</div>}
+    </div>
+
     <form onSubmit={save}>
       <p className="meta" style={{ marginBottom: 16 }}>
         Let people sign in with their company account. An account is created for them the first time they sign in,
@@ -119,22 +167,6 @@ export default function Directory() {
       </p>
 
       <div className="card settings-card">
-        <h3 className="serif" style={{ marginTop: 0 }}>DocySign accounts</h3>
-        <label className="check-label">
-          <input
-            type="checkbox"
-            checked={form.localSignup}
-            onChange={(e) => setForm((f) => ({ ...f, localSignup: e.target.checked }))}
-          />
-          Anyone can sign up with an email and password
-        </label>
-        <p className="hint" style={{ marginTop: 8 }}>
-          Turn this off to allow company accounts only. Existing DocySign accounts, including yours, keep working, so
-          you can always get back in if the directory is unreachable.
-        </p>
-      </div>
-
-      <div className="card settings-card" style={{ marginTop: 16 }}>
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
           <h3 className="serif" style={{ margin: 0 }}>Active Directory (LDAP)</h3>
           {badge(status.ldapReady, form.ldap.enabled)}

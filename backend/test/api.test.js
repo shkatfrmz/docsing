@@ -14,7 +14,7 @@ delete process.env.SMTP_HOST;
 delete process.env.SMTP_USER;
 
 const { PDFDocument } = require("pdf-lib");
-const { app, runAutoReminders } = require("../server");
+const { app, runAutoReminders, mailSettled } = require("../server");
 const { createSampleContract } = require("../pdf");
 
 const DB = path.join(process.env.DOCYSIGN_DATA_DIR, "db.json");
@@ -296,6 +296,7 @@ test("signing in order, through to a completed PDF", async () => {
   const pdf = await PDFDocument.load(final.data);
   assert.equal(pdf.getPageCount(), 1, "no certificate page unless it is turned on");
 
+  await mailSettled(); // the emails go out after the signer has their answer
   const view = await call("GET", `/api/envelopes/${env.id}`, { token: owner.token });
   assert.equal(view.data.status, "completed");
   const actions = view.data.audit.map((a) => a.action).join("\n");
@@ -757,4 +758,34 @@ test("an account made on the sign-up page can email only a few people a day", as
   }
   assert.equal(last.status, 429, "20 people a day: the 11th two-person envelope is refused");
   assert.match(last.data.error, /20 people a day/);
+});
+
+test("an admin can turn public sign-up off and on again, and nothing else changes", async () => {
+  const login = await call("POST", "/api/auth/login", { body: { email: "user1@example.com", password: "secret-1x" } });
+  assert.equal(login.status, 200, "the first account is the admin");
+  const admin = login.data.token;
+  const user = await newUser("Not An Admin");
+  const denied = await call("PUT", "/api/settings/auth/signup", { token: user.token, body: { open: false } });
+  assert.equal(denied.status, 403);
+  assert.equal((await call("PUT", "/api/settings/auth/signup", { token: admin, body: {} })).status, 400);
+
+  const off = await call("PUT", "/api/settings/auth/signup", { token: admin, body: { open: false } });
+  assert.equal(off.status, 200);
+  assert.equal(off.data.localSignup, false);
+  assert.equal((await call("GET", "/api/auth/options")).data.localSignup, false);
+  const blocked = await call("POST", "/api/auth/signup", { body: { name: "Late Comer", email: "late@example.com", password: "secret-1x" } });
+  assert.equal(blocked.status, 403);
+  const code = await call("POST", "/api/auth/signup/confirm", { body: { signupId: "anything", code: "123456" } });
+  assert.equal(code.status, 403, "codes emailed earlier no longer make accounts");
+  // Existing accounts still sign in.
+  assert.equal((await call("POST", "/api/auth/login", { body: { email: user.email, password: "secret-1x" } })).status, 200);
+
+  // Saving the rest of the sign-in page leaves the switch where it is.
+  const saved = await call("PUT", "/api/settings/auth", { token: admin, body: { ldap: { enabled: false }, entra: { enabled: false } } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.localSignup, false);
+
+  const on = await call("PUT", "/api/settings/auth/signup", { token: admin, body: { open: true } });
+  assert.equal(on.data.localSignup, true);
+  await newUser("Signed Up Again");
 });

@@ -6,6 +6,7 @@ import Directory from "./Directory.jsx";
 import Certificate from "./Certificate.jsx";
 import SiteAddress, { VerifyAddress } from "./SiteAddress.jsx";
 import FileStorage from "./FileStorage.jsx";
+import MenuButton from "../components/MenuButton.jsx";
 
 function badgeClass(status) {
   if (status === "completed") return "badge badge-completed";
@@ -254,23 +255,17 @@ export default function Admin() {
                       <span className={badgeClass(u.role)}>{u.role}</span>
                     </td>
                     <td className="admin-row-actions">
-                      {u.role === "admin" ? (
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRole(u.id, "user")}>
-                          Make user
-                        </button>
-                      ) : (
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRole(u.id, "admin")}>
-                          Make admin
-                        </button>
-                      )}
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => resetPassword(u.id, u.name)}>
-                        Reset password
-                      </button>
-                      {u.id !== user.id && (
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeUser(u.id, u.name)}>
-                          Delete
-                        </button>
-                      )}
+                      <MenuButton
+                        label="Actions"
+                        className="btn btn-ghost btn-sm"
+                        items={[
+                          u.role === "admin"
+                            ? { label: "Make user", onClick: () => setRole(u.id, "user") }
+                            : { label: "Make admin", onClick: () => setRole(u.id, "admin") },
+                          { label: "Reset password", onClick: () => resetPassword(u.id, u.name) },
+                          u.id !== user.id ? { label: "Delete", danger: true, onClick: () => removeUser(u.id, u.name) } : null,
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))}

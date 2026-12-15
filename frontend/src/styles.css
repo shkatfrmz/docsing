@@ -702,6 +702,12 @@ button, a.btn {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+/* The table's card scrolls sideways on small screens, which would cut off a
+   menu opening below the last rows: those open upwards instead. */
+.admin-table tbody tr:nth-last-child(-n+2):not(:nth-child(-n+2)) .menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
 
 .mailbox {
   height: calc(100vh - 64px);

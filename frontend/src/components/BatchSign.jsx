@@ -5,6 +5,8 @@ import SignatureCapture from "./SignatureCapture.jsx";
 import { initialsOf, typedSignature } from "../lib/signature.js";
 import { wantsInitials } from "../lib/batch.js";
 
+const CHUNK = 10;
+
 /**
  * Signs several documents at once with one signature. `items` are envelopes
  * with `me`, the person's own recipient entry (with its signing link).
@@ -18,6 +20,7 @@ export default function BatchSign({ items, user, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const [done, setDone] = useState(0);
   const count = items.length;
   const plural = count === 1 ? "document" : "documents";
 
@@ -47,16 +50,28 @@ export default function BatchSign({ items, user, onClose, onDone }) {
     if (!agree) return setError("Tick the box to confirm you have reviewed the documents");
     setBusy(true);
     setError("");
+    setDone(0);
+    // A few at a time, so a long list shows how far it has got.
+    const tokens = items.map((env) => env.me.token);
+    const all = { signed: 0, results: [] };
     try {
-      const res = await api.signBatch({
-        tokens: items.map((env) => env.me.token),
-        agree: true,
-        signature: useSaved ? undefined : signature,
-        initials: needsInitials ? initials : undefined,
-        date: new Date().toLocaleDateString(),
-      });
-      setResult(res);
+      for (let i = 0; i < tokens.length; i += CHUNK) {
+        const res = await api.signBatch({
+          tokens: tokens.slice(i, i + CHUNK),
+          total: tokens.length,
+          agree: true,
+          signature: useSaved ? undefined : signature,
+          initials: needsInitials ? initials : undefined,
+          date: new Date().toLocaleDateString(),
+        });
+        all.signed += res.signed;
+        all.results.push(...res.results);
+        setDone(Math.min(i + CHUNK, tokens.length));
+      }
+      setResult(all);
     } catch (err) {
+      // Show what was signed before the error, so nothing is signed twice.
+      if (all.results.length) setResult(all);
       setError(err.message);
     } finally {
       setBusy(false);
@@ -71,6 +86,7 @@ export default function BatchSign({ items, user, onClose, onDone }) {
             <h2 id="batch-title" className="modal-title">
               {result.signed === count ? `All ${count} ${plural} signed` : `${result.signed} of ${count} signed`}
             </h2>
+            {error && <div className="error" role="alert">Stopped before the rest: {error}</div>}
             <ul className="batch-list">
               {result.results.map((r) => (
                 <li key={r.token} className={r.ok ? "batch-ok" : "batch-fail"}>
@@ -124,7 +140,7 @@ export default function BatchSign({ items, user, onClose, onDone }) {
             <div className="modal-actions">
               <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !agree || !signature}>
-                {busy ? "Signing…" : `Sign ${count} ${plural}`}
+                {busy ? (count > CHUNK ? `Signing… ${done} of ${count}` : "Signing…") : `Sign ${count} ${plural}`}
               </button>
             </div>
           </form>

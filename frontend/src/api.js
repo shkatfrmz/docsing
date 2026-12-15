@@ -163,6 +163,12 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
   authSettings: () => request("/api/settings/auth"),
+  setSignupOpen: (open) =>
+    request("/api/settings/auth/signup", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ open }),
+    }),
   saveAuthSettings: (body) =>
     request("/api/settings/auth", {
       method: "PUT",

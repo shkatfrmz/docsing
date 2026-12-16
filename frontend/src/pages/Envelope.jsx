@@ -24,7 +24,9 @@ function timeline(env) {
   for (const s of ordered) {
     const who = (s.name || s.email).split(" ")[0];
     if (s.status === "signed") {
-      steps.push({ label: `${s.role === "approver" ? "Approved" : "Signed"} by ${who}`, at: s.signedAt, done: true });
+      // Signed by their backup in their place.
+      const by = s.signedBy && s.signedBy.backup ? `${(s.signedBy.name || s.signedBy.email).split(" ")[0]} for ${who}` : who;
+      steps.push({ label: `${s.role === "approver" ? "Approved" : "Signed"} by ${by}`, at: s.signedAt, done: true });
     } else if (s.status === "declined") {
       steps.push({ label: `Declined by ${who}`, at: s.declinedAt, done: true, bad: true });
     } else if (s.viewedAt) {
@@ -117,8 +119,14 @@ export default function Envelope() {
   }
 
   const isOwner = env.ownerId === user.id;
+  const me = user.email.toLowerCase();
   const myTurn = env.status === "sent"
-    ? env.signers.find((s) => s.email.toLowerCase() === user.email.toLowerCase() && s.token && s.status === "pending")
+    ? env.signers.find((s) => s.email.toLowerCase() === me && s.token && s.status === "pending")
+      || (() => {
+        // Standing in for someone, as their backup.
+        const s = env.signers.find((x) => x.status === "pending" && x.backup && x.backup.token && x.backup.email.toLowerCase() === me);
+        return s ? { ...s, token: s.backup.token } : null;
+      })()
     : null;
   const pending = env.signers.filter((s) => s.status === "pending");
   const canRemind = isOwner && env.status === "sent" && pending.length > 0;
@@ -229,8 +237,9 @@ export default function Envelope() {
             <h2 className="panel-title">Recipients</h2>
             {[...env.signers].sort((a, b) => (a.order || 0) - (b.order || 0)).map((s, i) => {
               const st = recipientStatus(s);
+              const b = s.backup;
               const when = s.signedAt
-                ? `${st.label} ${fullDate(s.signedAt)}`
+                ? `${st.label}${s.signedBy && s.signedBy.backup ? ` by ${s.signedBy.name}, their backup,` : ""} ${fullDate(s.signedAt)}`
                 : s.declinedAt
                   ? `Declined ${fullDate(s.declinedAt)}`
                   : s.viewedAt
@@ -244,10 +253,23 @@ export default function Envelope() {
                     <span className="meta">{s.email}{s.role === "approver" ? " · approver" : ""}</span>
                     <span className={`person-state tone-${st.tone}`}>{when}</span>
                     {s.lastRemindedAt && s.status === "pending" && <span className="meta">Reminded {fullDate(s.lastRemindedAt)}</span>}
+                    {b && (
+                      <span className="meta person-backup">
+                        Backup: {b.name} ({b.email}) · {s.status === "signed"
+                          ? (s.signedBy && s.signedBy.backup ? "signed it" : "not needed")
+                          : b.status === "active" ? `asked ${fullDate(b.activatedAt)}, can sign now`
+                          : b.status === "returned" ? `handed it back ${fullDate(b.returnedAt)}`
+                          : env.status === "sent" ? `asked if not signed within ${env.backupAfterDays || 2} ${(env.backupAfterDays || 2) === 1 ? "day" : "days"}`
+                          : "not needed"}
+                      </span>
+                    )}
                     {isOwner && env.status === "sent" && s.status === "pending" && s.token && (
                       <div className="person-actions">
                         <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => remind(s.id)}>Remind</button>
                         <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyLink(s.token)}>Copy signing link</button>
+                        {b && b.token && (
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyLink(b.token)}>Copy backup's link</button>
+                        )}
                       </div>
                     )}
                   </div>

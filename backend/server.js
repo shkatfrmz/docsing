@@ -182,6 +182,62 @@ function currentSigner(env) {
   return ordered.find((s) => s.status === "pending") || null;
 }
 
+// ------------------------------------------------------------ Backup signers
+// A recipient can have a backup, chosen when the envelope is prepared. If the
+// recipient hasn't signed within backupAfterDays of being asked (they may be
+// out of office), the backup gets their own link and can sign in their place.
+// Until one of them signs, both can: whoever signs first completes that
+// recipient's part, and the other's link then says it is done. The backup can
+// also hand the document back, which asks the recipient again.
+// backup.status: "waiting" (not asked yet), "active" (asked), "returned".
+const BACKUP_CHOICES = [1, 2, 3, 5];
+const DEFAULT_BACKUP_DAYS = 2;
+
+// The backup as kept on a draft or a copy: who, and not asked yet.
+function freshBackup(b) {
+  if (!b || typeof b !== "object") return null;
+  const email = String(b.email || "").trim().toLowerCase().slice(0, 254);
+  const name = String(b.name || "").trim().slice(0, 200);
+  if (!email && !name) return null;
+  return { name, email, status: "waiting" };
+}
+
+function backupDays(env) {
+  return BACKUP_CHOICES.includes(env.backupAfterDays) ? env.backupAfterDays : DEFAULT_BACKUP_DAYS;
+}
+
+// Has this backup been brought in, so they may see and act on the document?
+function backupInvolved(b) {
+  return !!(b && b.email && b.status && b.status !== "waiting");
+}
+
+// The person acting through a signing link: the recipient, or their backup.
+function actorOf(found) {
+  const b = found.asBackup ? found.signer.backup : null;
+  return b ? { name: b.name, email: b.email } : { name: found.signer.name, email: found.signer.email };
+}
+
+// A recipient-shaped entry for emailing a backup: their name, address and
+// link, for the recipient's part of the document.
+function backupRecipient(signer) {
+  const b = signer.backup;
+  return { id: signer.id, name: b.name, email: b.email, role: signer.role, status: "pending", token: b.token };
+}
+
+// The envelope as a backup's emails show it: the sender's message, with a
+// line first saying why they are getting it.
+function forBackup(env, signer) {
+  const note = `${signer.backup.name}, you are ${signer.name}'s backup for this document. ${signer.name} hasn't signed it yet, so you can sign it for them, or hand it back if they are available.`;
+  return { ...env, message: env.message ? `${note}\n\n${env.message}` : note };
+}
+
+// Is this email address on the envelope as a recipient, or as a backup who
+// has been brought in?
+function onEnvelope(env, email) {
+  const e = String(email || "").toLowerCase();
+  return env.signers.some((s) => s.email.toLowerCase() === e || (backupInvolved(s.backup) && s.backup.email.toLowerCase() === e));
+}
+
 function expireIfNeeded(env) {
   if (!env || env.status !== "sent" || !env.expiresAt) return env;
   if (new Date(env.expiresAt).getTime() > Date.now()) return env;
@@ -225,10 +281,23 @@ function publicEnvelope(env, { includeTokens = false, viewerEmail = "" } = {}) {
       name: c.name,
       email: c.email,
     })),
+    backupAfterDays: backupDays(env),
     signers: env.signers.map((s) => {
       const showToken = includeTokens || s.email.toLowerCase() === viewer;
       const waitingOnPrior = !!(env.signingOrder && turn && s.id !== turn.id && s.status === "pending");
+      const b = s.backup;
+      const backup = b && b.email ? {
+        name: b.name,
+        email: b.email,
+        status: b.status,
+        activatedAt: b.activatedAt || null,
+        returnedAt: b.returnedAt || null,
+        // Their link only while it works, and only for the sender or the backup.
+        token: b.status === "active" && b.token && (includeTokens || b.email.toLowerCase() === viewer) ? b.token : undefined,
+      } : null;
       return {
+        backup,
+        signedBy: s.signedBy || null,
         id: s.id,
         name: s.name,
         email: s.email,
@@ -279,7 +348,7 @@ function canView(env, user) {
   // A draft is the sender's until it is sent.
   if (env.status === "draft") return false;
   const email = user.email.toLowerCase();
-  if (env.signers.some((s) => s.email.toLowerCase() === email)) return true;
+  if (onEnvelope(env, email)) return true;
   return (env.cc || []).some((c) => String(c.email || "").toLowerCase() === email);
 }
 
@@ -440,6 +509,14 @@ function envelopeParties(env) {
     if (seen.has(key)) continue;
     seen.add(key);
     recipients.push({ name: s.name, email: s.email });
+  }
+  for (const s of env.signers) {
+    const b = s.backup;
+    const asked = (b && b.status === "active") || (s.signedBy && s.signedBy.backup);
+    const key = asked && b && b.email ? b.email.toLowerCase() : "";
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    recipients.push({ name: b.name, email: b.email });
   }
   for (const c of env.cc || []) {
     const key = String(c.email || "").toLowerCase();
@@ -670,7 +747,7 @@ app.post("/api/auth/signup", wrap(async (req, res) => {
   // account, which sets DocySign up, and a DocySign that can't send email yet
   // need no code.
   const link = req.body.signToken ? store.getByToken(String(req.body.signToken)) : null;
-  const proven = !!(link && link.signer.email.toLowerCase() === email.toLowerCase());
+  const proven = !!(link && actorOf(link).email.toLowerCase() === email.toLowerCase());
   if (proven || store.countUsers() === 0 || !smtp.isConfigured(activeSmtp())) {
     if (blocked) return res.status(blocked === "company" ? 409 : 400).json(signupBlockedAnswer(blocked));
     const user = store.createUser({ name, email, password, signature, selfSignup: true });
@@ -982,10 +1059,7 @@ app.get("/api/inbox", auth, (req, res) => {
   const email = req.user.email;
   const items = store.listEnvelopes()
     .map(expireIfNeeded)
-    .filter((e) =>
-      e.status !== "draft" &&
-      e.signers.some((s) => s.email.toLowerCase() === email)
-    );
+    .filter((e) => e.status !== "draft" && onEnvelope(e, email));
   // The sender's name lets Home group documents whose titles differ only by it.
   res.json(items.map((e) => {
     const owner = store.getUser(e.ownerId);
@@ -998,7 +1072,7 @@ app.get("/api/library", auth, (req, res) => {
   const items = store.listEnvelopes().filter((e) => {
     if (e.status !== "completed") return false;
     return e.ownerId === req.user.id
-      || e.signers.some((s) => s.email.toLowerCase() === email)
+      || onEnvelope(e, email)
       || (e.cc || []).some((c) => String(c.email || "").toLowerCase() === email);
   });
   res.json(items.map((e) => publicEnvelope(e, {
@@ -1015,7 +1089,7 @@ app.get("/api/folders", auth, (req, res) => {
   for (const raw of store.listEnvelopes()) {
     const e = expireIfNeeded(raw);
     const mine = e.ownerId === req.user.id;
-    const signer = e.signers.some((s) => s.email.toLowerCase() === email);
+    const signer = onEnvelope(e, email);
     const copied = (e.cc || []).some((c) => String(c.email || "").toLowerCase() === email);
     if (mine && e.status === "draft") counts.drafts += 1;
     if (mine && e.status === "sent") counts.waiting += 1;
@@ -1024,7 +1098,10 @@ app.get("/api/folders", auth, (req, res) => {
     if (signer && e.status === "sent") {
       // Only when it is this person's turn, exactly as the Sign button shows.
       const me = publicEnvelope(e, { viewerEmail: email }).signers
-        .find((s) => s.email.toLowerCase() === email && s.token && s.status === "pending");
+        .find((s) => s.status === "pending" && (
+          (s.email.toLowerCase() === email && s.token)
+          || (s.backup && s.backup.token && s.backup.email.toLowerCase() === email)
+        ));
       if (me) counts.action += 1;
     }
   }
@@ -1036,11 +1113,11 @@ app.get("/api/stats", auth, (req, res) => {
   const all = store.listEnvelopes();
   const related = all.filter((e) =>
     e.ownerId === req.user.id
-    || e.signers.some((s) => s.email.toLowerCase() === email)
+    || onEnvelope(e, email)
     || (e.cc || []).some((c) => String(c.email || "").toLowerCase() === email)
   );
   const signedByMe = all.filter((e) =>
-    e.signers.some((s) => s.email.toLowerCase() === email && s.status === "signed")
+    e.signers.some((s) => s.status === "signed" && (s.signedBy ? s.signedBy.email : s.email).toLowerCase() === email)
   );
   res.json({
     signedCount: signedByMe.length,
@@ -1561,6 +1638,7 @@ function normalizeSigners(signers, existing) {
         // Signing links are secrets: they are only ever generated here.
         token: previous ? previous.token : uuid(),
         signedAt: null,
+        backup: freshBackup(s.backup),
       };
     });
 }
@@ -1579,7 +1657,11 @@ app.put("/api/envelopes/:id", auth, (req, res) => {
   if (env.status !== "draft") {
     return res.status(400).json({ error: "Only draft envelopes can be edited" });
   }
-  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage, reminderDays } = req.body || {};
+  const { title, message, signers, fields, signingOrder, expiresAt, cc, verifyCopies, signEveryPage, reminderDays, backupAfterDays } = req.body || {};
+  if (backupAfterDays !== undefined) {
+    if (!BACKUP_CHOICES.includes(backupAfterDays)) return res.status(400).json({ error: "Choose when the backup signer is asked" });
+    env.backupAfterDays = backupAfterDays;
+  }
   if (typeof signEveryPage === "boolean") env.signEveryPage = signEveryPage;
   if (reminderDays !== undefined) {
     if (!REMINDER_CHOICES.includes(reminderDays)) return res.status(400).json({ error: "Choose how often to send reminders" });
@@ -1620,6 +1702,15 @@ function sendProblem(env) {
   const emails = env.signers.map((s) => s.email.toLowerCase());
   const repeated = emails.find((e, i) => emails.indexOf(e) !== i);
   if (repeated) return `${repeated} is listed more than once. Each recipient needs their own email address.`;
+  for (const s of env.signers) {
+    const b = s.backup;
+    if (!b) continue;
+    if (!b.name || !b.email) return `${s.name || s.email}'s backup needs a name and email`;
+    if (!EMAIL_RE.test(b.email)) return `${b.email} is not a valid email address`;
+    if (emails.includes(b.email.toLowerCase())) {
+      return `${b.email} is already a recipient, so they can't also be a backup. Choose someone else as ${s.name}'s backup.`;
+    }
+  }
   if (!env.fields.length) return "Place at least one field";
   const idle = env.signers.find((s) => s.role !== "approver" && !env.fields.some((f) => f.signerId === s.id));
   if (idle) return `${idle.name} has nothing to sign. Place a field for them or change them to an approver.`;
@@ -1698,7 +1789,9 @@ app.post("/api/envelopes/:id/duplicate", auth, limitDrafts, (req, res) => {
       status: "pending",
       token: uuid(),
       signedAt: null,
+      backup: freshBackup(s.backup),
     })),
+    backupAfterDays: backupDays(env),
     fields: [],
     audit: [],
     createdAt: new Date().toISOString(),
@@ -1735,11 +1828,13 @@ app.post("/api/envelopes/:id/template", auth, (req, res) => {
     signEveryPage: !!env.signEveryPage,
     reminderDays: REMINDER_CHOICES.includes(env.reminderDays) ? env.reminderDays : DEFAULT_REMINDER_DAYS,
     cc: (env.cc || []).map((c) => ({ name: c.name, email: c.email })),
+    backupAfterDays: backupDays(env),
     signers: env.signers.map((s, i) => ({
       name: s.name,
       email: s.email,
       role: s.role,
       order: s.order || i + 1,
+      backup: freshBackup(s.backup),
     })),
     fields: (env.fields || []).filter((f) => !f.repeatOf).map((f) => ({
       type: f.type,
@@ -1789,7 +1884,9 @@ app.post("/api/templates/:id/use", auth, limitDrafts, (req, res) => {
     status: "pending",
     token: uuid(),
     signedAt: null,
+    backup: freshBackup(s.backup),
   }));
+  envelope.backupAfterDays = backupDays(tpl);
   if (!envelope.signers.length) {
     envelope.signers = [{
       id: uuid(),
@@ -1851,11 +1948,18 @@ app.get("/api/sign/:token", (req, res) => {
   }
   const turn = currentSigner(envelope);
   const waitingOnPrior = !!(envelope.signingOrder && envelope.status === "sent" && turn && turn.id !== signer.id && signer.status === "pending");
-  if (envelope.status === "sent" && signer.status === "pending" && !waitingOnPrior && !signer.viewedAt) {
-    signer.viewedAt = new Date().toISOString();
-    addAudit(envelope, signer.name, `Opened the document (IP ${clientInfo(req).ip})`);
+  const actor = actorOf(found);
+  // The one opening it: the recipient, or their backup.
+  const seen = found.asBackup ? signer.backup : signer;
+  const live = !found.asBackup || signer.backup.status === "active";
+  if (envelope.status === "sent" && signer.status === "pending" && !waitingOnPrior && live && !seen.viewedAt) {
+    seen.viewedAt = new Date().toISOString();
+    addAudit(envelope, actor.name, `Opened the document${found.asBackup ? ` as ${signer.name}'s backup` : ""} (IP ${clientInfo(req).ip})`);
     store.saveEnvelope(envelope);
   }
+  const b = signer.backup;
+  let shownStatus = waitingOnPrior ? "waiting" : signer.status;
+  if (found.asBackup && signer.status === "pending" && b.status === "returned") shownStatus = "returned";
   const owner = store.getUser(envelope.ownerId);
   res.json({
     envelopeId: envelope.id,
@@ -1868,17 +1972,24 @@ app.get("/api/sign/:token", (req, res) => {
     waitingOnPrior,
     currentSigner: turn ? { id: turn.id, name: turn.name } : null,
     expiresAt: envelope.expiresAt || null,
-    hasAccount: !!store.getUserByEmail(signer.email),
+    hasAccount: !!store.getUserByEmail(actor.email),
     declineReason: envelope.declineReason || "",
     voidReason: envelope.voidReason || "",
     signer: {
       id: signer.id,
-      name: signer.name,
-      email: signer.email,
+      name: actor.name,
+      email: actor.email,
       role: signer.role,
-      status: waitingOnPrior ? "waiting" : signer.status,
+      status: shownStatus,
       signedAt: signer.signedAt,
     },
+    // Set when this link is a backup's: whose place they are signing in.
+    standingInFor: found.asBackup ? { name: signer.name, email: signer.email } : null,
+    // Who signed this part, when it was the recipient's backup.
+    signedBy: signer.signedBy || null,
+    // The recipient's backup, so the recipient can see who it is and whether
+    // they have been asked.
+    backup: !found.asBackup && b && b.email ? { name: b.name, status: b.status, activatedAt: b.activatedAt || null } : null,
     fields: envelope.fields.filter((f) => f.signerId === signer.id),
     allSigners: envelope.signers.map((s) => ({
       id: s.id,
@@ -1937,9 +2048,13 @@ app.post("/api/envelopes/:id/remind", auth, wrap(async (req, res) => {
   const now = new Date().toISOString();
   env.lastRemindedAt = now;
   pending.forEach((s) => { s.lastRemindedAt = now; });
-  addAudit(env, req.user.name, `Sent a reminder to ${pending.map((s) => s.name || s.email).join(", ")}`);
+  const backups = pending.filter((s) => s.backup && s.backup.status === "active" && s.backup.token);
+  backups.forEach((s) => { s.backup.lastRemindedAt = now; });
+  const names = [...pending.map((s) => s.name || s.email), ...backups.map((s) => `${s.backup.name} (backup)`)];
+  addAudit(env, req.user.name, `Sent a reminder to ${names.join(", ")}`);
   store.saveEnvelope(env);
   env = await notifyRemind(req, env, pending);
+  if (backups.length) env = await notifyBackups(req, env, env.signers.filter((s) => backups.some((x) => x.id === s.id)), "reminder");
   res.json(publicEnvelope(env, { includeTokens: true, viewerEmail: req.user.email }));
 }));
 
@@ -1982,11 +2097,31 @@ async function runAutoReminders(now = Date.now()) {
     for (const listed of store.listEnvelopes()) {
       let env = expireIfNeeded(store.getEnvelope(listed.id));
       if (!env) continue;
-      const due = remindersDue(env, now);
-      if (!due.length) continue;
       // Links in the email need the site's address; without one, wait.
       if (!appUrl() && !cleanOrigin(env.origin)) continue;
+      // Backups first: a recipient who is away gets their backup asked.
+      await runHandOvers(env, now);
+      env = store.getEnvelope(listed.id);
+      if (!env) continue;
       const at = new Date(now).toISOString();
+      const backups = backupRemindersDue(env, now);
+      if (backups.length) {
+        backups.forEach((s) => {
+          s.backup.lastRemindedAt = at;
+          s.backup.autoReminders = (s.backup.autoReminders || 0) + 1;
+        });
+        addAudit(env, "DocySign", `Sent an automatic reminder to backup ${backups.map((s) => s.backup.name || s.backup.email).join(", ")}`);
+        store.saveEnvelope(env);
+        try {
+          await notifyBackups({}, env, backups, "reminder");
+        } catch (err) {
+          console.error("Automatic reminder to a backup failed:", err.message);
+        }
+        sent += backups.length;
+        env = store.getEnvelope(listed.id);
+      }
+      const due = remindersDue(env, now);
+      if (!due.length) continue;
       const ids = new Set(due.map((s) => s.id));
       env.signers.forEach((s) => {
         if (!ids.has(s.id)) return;
@@ -2018,17 +2153,101 @@ function startReminderSchedule() {
   setTimeout(() => { runAutoReminders(); }, 60 * 1000).unref();
 }
 
-// Why this recipient cannot act on the envelope right now, or "".
-function closedReason(envelope, signer) {
+// Why this recipient (or their backup) cannot act on the envelope right now, or "".
+function closedReason(envelope, signer, asBackup = false) {
   expireIfNeeded(envelope);
   if (envelope.status === "completed") return "Document is already completed";
   if (envelope.status === "declined") return "This envelope was declined and is closed";
   if (envelope.status === "expired") return "This envelope has expired";
   if (envelope.status === "voided") return "This envelope was voided";
   if (envelope.status !== "sent") return "Document is not awaiting signatures";
-  if (signer.status === "signed") return "You already signed this document";
+  const byBackup = !!(signer.signedBy && signer.signedBy.backup);
+  if (signer.status === "signed") {
+    if (asBackup) return byBackup ? "You already signed this document" : `${signer.name} has already signed it themselves`;
+    return byBackup ? `${signer.signedBy.name}, your backup, already signed this for you` : "You already signed this document";
+  }
   if (signer.status === "declined") return "You declined this document";
+  if (asBackup && (!signer.backup || signer.backup.status !== "active")) return `You handed this back to ${signer.name}`;
   return "";
+}
+
+// ------------------------------------------------- Bringing in backup signers
+// When each recipient was first asked: the request email, or the sending.
+function askedAt(env, signer) {
+  return new Date(signer.notifiedAt || env.sentAt || 0).getTime();
+}
+
+// Recipients whose backup should be asked now: it is their turn, they haven't
+// signed within the envelope's backup delay, and the backup hasn't been asked.
+function handOversDue(env, now) {
+  if (env.status !== "sent") return [];
+  if (env.expiresAt && new Date(env.expiresAt).getTime() <= now) return [];
+  return recipientsToNotify(env).filter((s) =>
+    s.status === "pending"
+    && s.backup && s.backup.email && s.backup.status === "waiting"
+    && now - askedAt(env, s) >= backupDays(env) * DAY_MS
+  );
+}
+
+// Emails a backup their own signing link, for the recipient they stand in for.
+async function notifyBackups(req, env, signers, kind = "request") {
+  const origin = appOrigin(req, env);
+  const { senderName, senderEmail } = senderOf(req, env);
+  const pairs = signers.filter((s) => s.backup && s.backup.token).map((s) => ({
+    recipient: backupRecipient(s),
+    envelope: forBackup(env, s),
+  }));
+  if (!pairs.length) return env;
+  const build = kind === "reminder" ? reminderEmail : requestEmail;
+  store.addMail(pairs.map(({ recipient, envelope }) => build({ senderName, senderEmail, signer: recipient, envelope, origin })));
+  const sendAll = kind === "reminder" ? smtp.sendReminderEmails : smtp.sendRequestEmails;
+  return deliver(
+    env,
+    `${kind === "reminder" ? "Sent a reminder to backup" : "Emailed signing request to backup"} ${pairs.map((p) => p.recipient.email).join(", ")}`,
+    async (settings) => {
+      const results = [];
+      for (const { recipient, envelope } of pairs) {
+        results.push(...await sendAll(settings, { senderName, senderEmail, envelope, origin, signers: [recipient] }));
+      }
+      return results;
+    }
+  );
+}
+
+// Asks the backups whose recipients haven't signed in time. Returns how many.
+async function runHandOvers(env, now) {
+  const due = handOversDue(env, now);
+  if (!due.length) return 0;
+  const at = new Date(now).toISOString();
+  for (const s of due) {
+    s.backup.status = "active";
+    s.backup.token = uuid();
+    s.backup.activatedAt = at;
+    s.backup.lastRemindedAt = null;
+    s.backup.autoReminders = 0;
+    const days = backupDays(env);
+    addAudit(env, "DocySign", `${s.name} hadn't signed after ${days} day${days === 1 ? "" : "s"}, so it went to their backup, ${s.backup.name} (${s.backup.email}). Either of them can sign now.`);
+  }
+  store.saveEnvelope(env);
+  try {
+    await notifyBackups({}, env, due);
+  } catch (err) {
+    console.error("Emailing a backup signer failed:", err.message);
+  }
+  return due.length;
+}
+
+// Backups who have been asked and should get a reminder now, on the same
+// schedule as the recipient's own reminders.
+function backupRemindersDue(env, now) {
+  if (env.status !== "sent" || !env.reminderDays) return [];
+  if (env.expiresAt && new Date(env.expiresAt).getTime() <= now) return [];
+  return recipientsToNotify(env).filter((s) => {
+    const b = s.backup;
+    if (s.status !== "pending" || !b || b.status !== "active" || !b.token) return false;
+    const last = Math.max(new Date(b.lastRemindedAt || 0).getTime(), new Date(b.activatedAt || 0).getTime());
+    return (b.autoReminders || 0) < AUTO_REMINDER_MAX && now - last >= env.reminderDays * DAY_MS;
+  });
 }
 
 // One signing or declining request per envelope at a time, so a double click
@@ -2052,9 +2271,45 @@ function exclusive(handler) {
   });
 }
 
+// A backup can give the document back to the recipient they stand in for,
+// say because that person is back. The recipient is asked again; the backup's
+// link then says it was handed back.
+app.post("/api/sign/:token/hand-back", exclusive(async (req, res, found) => {
+  const { envelope, signer } = found;
+  if (!found.asBackup) return res.status(400).json({ error: "Only a backup signer can hand a document back" });
+  const closed = closedReason(envelope, signer, true);
+  if (closed) return res.status(400).json({ error: closed });
+  const backup = signer.backup;
+  backup.status = "returned";
+  backup.returnedAt = new Date().toISOString();
+  addAudit(envelope, backup.name, `Handed the document back to ${signer.name} (IP ${clientInfo(req).ip})`);
+  store.saveEnvelope(envelope);
+  const from = mailRequest(req);
+  const id = envelope.id;
+  sendLater("Emailing the recipient after a hand-back", () => {
+    const latest = store.getEnvelope(id);
+    const again = latest && latest.signers.find((s) => s.id === signer.id);
+    if (!latest || latest.status !== "sent" || !again || again.status !== "pending") return null;
+    // Reminders count from now; the note goes in the email only.
+    again.notifiedAt = new Date().toISOString();
+    store.saveEnvelope(latest);
+    const note = `${backup.name}, your backup for this document, handed it back to you to sign.`;
+    const shown = { ...latest, message: latest.message ? `${note}\n\n${latest.message}` : note };
+    const origin = appOrigin(from, latest);
+    const { senderName, senderEmail } = senderOf(from, latest);
+    store.addMail([requestEmail({ senderName, senderEmail, signer: again, envelope: shown, origin })]);
+    return deliver(latest, `Emailed signing request to ${again.email} again`, (settings) =>
+      smtp.sendRequestEmails(settings, { senderName, senderEmail, envelope: shown, origin, signers: [again] }));
+  });
+  res.json({ ok: true, handedBack: true });
+}));
+
 app.post("/api/sign/:token/decline", exclusive(async (req, res, found) => {
   let { envelope } = found;
   const { signer } = found;
+  if (found.asBackup) {
+    return res.status(400).json({ error: `As ${signer.name}'s backup you can sign it or hand it back. Only ${signer.name} can decline it.` });
+  }
   const closed = closedReason(envelope, signer);
   if (closed) return res.status(400).json({ error: closed });
   const reason = String((req.body && req.body.reason) || "").trim().slice(0, 500);
@@ -2106,7 +2361,7 @@ function fieldValue(field, raw) {
 async function signAs(req, found, values, how = "") {
   let { envelope } = found;
   const { signer } = found;
-  const closed = closedReason(envelope, signer);
+  const closed = closedReason(envelope, signer, found.asBackup);
   if (closed) throw httpError(400, closed);
   const turn = currentSigner(envelope);
   if (envelope.signingOrder && turn && turn.id !== signer.id) {
@@ -2126,11 +2381,15 @@ async function signAs(req, found, values, how = "") {
   signer.signedUserAgent = client.userAgent;
   // Signed while signed in as themselves (company, Microsoft or DocySign
   // account), or with the emailed link only. Shown on the verification page.
-  signer.signedVia = verification.signedVia(signedInUser(req), signer);
+  // Who actually signed: the recipient, or their backup in their place.
+  const actor = actorOf(found);
+  signer.signedBy = found.asBackup ? { name: actor.name, email: actor.email, backup: true } : null;
+  signer.signedVia = verification.signedVia(signedInUser(req), actor);
+  const verb = signer.role === "approver" ? "Approved the document" : "Signed the document";
   addAudit(
     envelope,
-    signer.name,
-    `${signer.role === "approver" ? "Approved the document" : "Signed the document"}${how} (IP ${client.ip})`
+    actor.name,
+    `${verb}${found.asBackup ? ` for ${signer.name}, as their backup` : ""}${how} (IP ${client.ip})`
   );
 
   const allDone = envelope.signers.every((s) => s.status === "signed");
@@ -2221,7 +2480,7 @@ app.post("/api/sign-batch", auth, wrap(async (req, res) => {
   for (const token of tokens) {
     const found = store.getByToken(token);
     const me = req.user.email.toLowerCase();
-    if (!found || found.signer.email.toLowerCase() !== me) {
+    if (!found || actorOf(found).email.toLowerCase() !== me) {
       results.push({ token, ok: false, error: "This document isn't waiting for your signature" });
       continue;
     }
@@ -2234,7 +2493,7 @@ app.post("/api/sign-batch", auth, wrap(async (req, res) => {
     const values = {};
     let missing = "";
     for (const field of envelope.fields.filter((f) => f.signerId === signer.id)) {
-      const v = batchValue(field, { ...fill, name: signer.name });
+      const v = batchValue(field, { ...fill, name: actorOf(found).name });
       if (v === null) { missing = field.type; break; }
       values[field.id] = v;
     }

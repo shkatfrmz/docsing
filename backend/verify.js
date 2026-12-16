@@ -335,6 +335,10 @@ function register(app, deps) {
           role: s.role,
           signedAt: s.signedAt || null,
           via: s.signedVia || "link",
+          // Signed by their backup, in their place.
+          signedBy: s.signedBy && s.signedBy.backup
+            ? { name: s.signedBy.name, email: maskEmail(s.signedBy.email) }
+            : null,
         })),
       fingerprint: env.verify.hash,
       copies: copyMode(env.verifyCopies),

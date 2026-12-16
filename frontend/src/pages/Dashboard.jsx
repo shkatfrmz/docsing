@@ -17,9 +17,19 @@ const TABS = [
   { id: "completed", label: "Completed" },
 ];
 
+// The part this person can sign now: their own, or one they stand in for as
+// someone's backup (then with the backup's own link).
 function myPending(env, email) {
   if (env.status !== "sent") return null;
-  return env.signers.find((s) => s.email.toLowerCase() === email && s.token && s.status === "pending") || null;
+  const own = env.signers.find((s) => s.email.toLowerCase() === email && s.token && s.status === "pending");
+  if (own) return own;
+  const stand = env.signers.find((s) => s.status === "pending" && s.backup && s.backup.token && s.backup.email.toLowerCase() === email);
+  return stand ? { ...stand, token: stand.backup.token, standingInFor: stand.name } : null;
+}
+
+// This person's part, when their backup signed it for them.
+function signedForMe(env, email) {
+  return env.signers.find((s) => s.email.toLowerCase() === email && s.status === "signed" && s.signedBy && s.signedBy.backup) || null;
 }
 
 function recipientsText(env) {
@@ -156,6 +166,7 @@ export default function Dashboard() {
           <strong>{env.title}</strong>
           <span>
             Updated {shortDate(env.updatedAt)}{env.expiresAt ? ` · expires ${shortDate(env.expiresAt)}` : ""}
+            {env.me.standingInFor ? ` · as ${env.me.standingInFor}'s backup` : ""}
             {env.own ? ` · ${env.own}, sign it on its own` : ""}
           </span>
         </div>
@@ -201,7 +212,10 @@ export default function Dashboard() {
         <tbody>
           {rows.map((env) => {
             const me = myPending(env, email);
-            const status = me ? { label: "Needs your signature", tone: "brand" } : envelopeStatus(env.status);
+            const covered = !me && env.status === "sent" ? signedForMe(env, email) : null;
+            const status = me
+              ? { label: me.standingInFor ? "Sign as backup" : "Needs your signature", tone: "brand" }
+              : covered ? { label: `Signed by ${covered.signedBy.name}`, tone: "success" } : envelopeStatus(env.status);
             const href = env.status === "draft" ? `/prepare/${env.id}` : `/envelope/${env.id}`;
             return (
               <tr key={env.id}>

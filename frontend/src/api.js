@@ -291,6 +291,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  handBack: (token) => request(`/api/sign/${token}/hand-back`, { method: "POST" }),
   decline: (token, reason) =>
     request(`/api/sign/${token}/decline`, {
       method: "POST",

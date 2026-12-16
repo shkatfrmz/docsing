@@ -443,7 +443,9 @@ async function drawCertificate(pdf, kit, envelope, originalHash, verify) {
     const verb = s.role === "approver" ? "Approved" : "Signed";
     const when = s.signedAt ? new Date(s.signedAt).toUTCString() : "not recorded";
     const origin = s.signedIp ? `  |  IP ${s.signedIp}` : "";
-    await line(`${verb}: ${when}${origin}`, { size: 9, color: MUTED, gap: 12 });
+    // Signed by their backup, in their place.
+    const by = s.signedBy && s.signedBy.backup ? `  |  by ${s.signedBy.name} <${s.signedBy.email}>, as backup` : "";
+    await line(`${verb}: ${when}${by}${origin}`, { size: 9, color: MUTED, gap: 12 });
   }
 
   await heading("Audit trail");

@@ -1323,6 +1323,11 @@ button, a.btn {
 .prep-recipient-tools { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prep-recipient-tools:empty { display: none; }
 .prep-cc { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 8px; margin-bottom: 8px; align-items: center; }
+/* A recipient's backup signer, asked if they don't sign in time. */
+.prep-backup { grid-column: 2; display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 8px; align-items: center; padding: 10px 12px; border: 1px dashed var(--hairline); border-radius: 10px; background: #fafafa; }
+.prep-backup-label { grid-column: 1 / -1; font-size: 12px; font-weight: 600; color: var(--muted, #666); }
+.prep-backup-add { grid-column: 2; justify-self: start; }
+@media (max-width: 720px) { .prep-backup { grid-template-columns: 1fr; } }
 
 .prep-layout {
   max-width: 1360px;

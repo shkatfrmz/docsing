@@ -1,54 +1,66 @@
 WEBVTT
 
 1
-00:00:03.800 --> 00:00:12.488
+00:00:03.800 --> 00:00:12.848
 This is DocySign, our own electronic signature service. Let me show you how to send a document for signature, from start to finish.
 
 2
-00:00:16.000 --> 00:00:30.333
+00:00:16.000 --> 00:00:30.182
 First, create your account. Enter your name, your work email, and a password, and draw your signature, once. DocySign emails you a six-digit code, to prove the address is yours. Type it in, and you're ready.
 
 3
-00:00:35.770 --> 00:00:46.723
+00:00:35.770 --> 00:00:46.363
 This is Home. It shows what needs your signature, what is waiting on others, and what is done. To send a document, choose New envelope, and pick your PDF.
 
 4
-00:00:48.537 --> 00:01:05.378
+00:00:48.170 --> 00:01:04.466
 Give the document a clear title, and add everyone who needs to sign. Tick Sign in order, if they should sign one after another. Then add a short message. DocySign also reminds anyone who hasn't signed, every three days, unless you choose otherwise.
 
 5
-00:01:14.407 --> 00:01:27.904
+00:01:14.040 --> 00:01:27.503
 Now, show each person where to sign. Pick a field, like Signature, or Date signed, and click the spot on the page. Then switch to the next person, and do the same. Each person gets their own colour.
 
 6
-00:01:41.140 --> 00:01:48.063
+00:01:40.773 --> 00:01:47.569
 Check the summary, and choose Send for signature. Each person gets an email, with a private link to sign.
 
 7
-00:01:51.373 --> 00:01:58.772
+00:01:50.873 --> 00:01:58.110
 Sara signs first. She chooses Sign here, uses her saved signature, adds the date, and finishes.
 
 8
-00:02:11.943 --> 00:02:21.155
+00:02:11.443 --> 00:02:20.887
 Khalid signs on his phone, straight from the email. He doesn't need an account. He draws his signature with his finger, adds the date, and he's done.
 
 9
-00:02:36.910 --> 00:02:46.457
+00:02:36.410 --> 00:02:46.189
 When everyone has signed, every person gets the final PDF by email, and you can download it here at any time. Every page carries a QR code.
 
 10
-00:02:49.980 --> 00:02:56.752
+00:02:49.490 --> 00:02:56.366
 Anyone can scan that code to see who signed, and when. They can even check that their copy hasn't been changed.
 
 11
-00:03:00.050 --> 00:03:11.803
+00:02:59.670 --> 00:03:12.003
 When similar documents pile up, like a manager's weekly timesheets, they stack together on Home. Choose Sign all, confirm you've reviewed them, and they're signed in seconds, each with its own record.
 
 12
-00:03:16.617 --> 00:03:28.253
-For admins: each account has an Actions menu, to change its role, reset its password, or delete it. And under Sign-in, one switch turns public sign-up on or off, straight away.
+00:03:16.237 --> 00:03:28.096
+If someone might be out of office, give them a backup. Choose Add a backup signer under their name, and pick a colleague. If they haven't signed within two days, DocySign sends it to the backup.
 
 13
-00:03:36.587 --> 00:03:43.198
+00:03:40.617 --> 00:03:49.585
+The backup gets their own link. They can sign in the person's place, or hand it back if the person has returned. Whoever signs first completes it.
+
+14
+00:03:59.250 --> 00:04:07.160
+Omar sees that his backup signed it for him, and he isn't reminded any more. Sara sees exactly who signed, and when.
+
+15
+00:04:12.017 --> 00:04:23.421
+For admins: each account has an Actions menu, to change its role, reset its password, or delete it. And under Sign-in, one switch turns public sign-up on or off, straight away.
+
+16
+00:04:31.987 --> 00:04:38.110
 That's it. Try it yourself, with the Sample NDA button on Home. Happy signing!
 

@@ -8,7 +8,7 @@ DocySign is an electronic-signature service that runs on your own server. Teams 
 
 **[▶ Watch the full tour with sound](https://docysign.technochase.com/#tour)** (2 min 48 s, with captions)
 
-A real walkthrough of the app: create an account (confirmed with an emailed code), upload a PDF, add recipients and automatic reminders, place fields, send, sign on a computer and on a phone, download the signed PDF, check it on the verify page, sign a stack of timesheets at once, and the Admin controls (the Actions menu for each account and the public sign-up switch). The preview above plays on its own; choose it to watch the full narrated video on the DocySign home page. You can also [download the video](frontend/public/landing/docysign-how-to.mp4).
+A real walkthrough of the app: create an account (confirmed with an emailed code), upload a PDF, add recipients and automatic reminders, place fields, send, sign on a computer and on a phone, download the signed PDF, check it on the verify page, sign a stack of timesheets at once, give someone who is away a backup signer, and the Admin controls (the Actions menu for each account and the public sign-up switch). The preview above plays on its own; choose it to watch the full narrated video on the DocySign home page. You can also [download the video](frontend/public/landing/docysign-how-to.mp4).
 
 ## Features
 

@@ -319,7 +319,8 @@ export default function Sign() {
   // Signed by someone else on this person's behalf (their backup), or, for a
   // backup, signed by the person they stand in for.
   const signedByBackup = !!(info.signedBy && info.signedBy.backup);
-  const signedByOther = done && ((standIn && !signedByBackup) || (!standIn && signedByBackup));
+  // Judged from what the server last said, never from this page's own signing.
+  const signedByOther = done && info.signer.status === "signed" && ((standIn && !signedByBackup) || (!standIn && signedByBackup));
   const signedOn = info.signer.signedAt ? new Date(info.signer.signedAt).toLocaleDateString() : "";
   const primaryLabel = busy ? "Submitting…" : nextField ? FIELD_ACTIONS[nextField.type] || "Next field" : finishLabel;
 

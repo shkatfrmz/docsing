@@ -77,7 +77,7 @@ export default function Landing() {
       <section className="lp-video" id="tour" aria-labelledby="tour-title">
         <div className="lp-section-head">
           <p className="lp-kicker">See it in action</p>
-          <h2 id="tour-title">A four-minute tour</h2>
+          <h2 id="tour-title">A five-minute tour</h2>
           <p className="lp-video-sub">How to send a document, sign it on a computer or a phone, and check it later.</p>
         </div>
         <figure className="lp-browser lp-video-frame">

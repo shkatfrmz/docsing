@@ -62,6 +62,7 @@ export default function Prepare() {
   const [signingOrder, setSigningOrder] = useState(false);
   const [expiresAt, setExpiresAt] = useState("");
   const [reminderDays, setReminderDays] = useState(3);
+  const [backupAfterDays, setBackupAfterDays] = useState(2);
   const [verifyCopies, setVerifyCopies] = useState("manual");
   const [signEveryPage, setSignEveryPage] = useState(false);
   const [contacts, setContacts] = useState([]);
@@ -96,6 +97,7 @@ export default function Prepare() {
       setSigningOrder(!!data.signingOrder);
       setExpiresAt(data.expiresAt ? data.expiresAt.slice(0, 10) : "");
       setReminderDays(typeof data.reminderDays === "number" ? data.reminderDays : 3);
+      setBackupAfterDays(typeof data.backupAfterDays === "number" ? data.backupAfterDays : 2);
       setVerifyCopies(data.verifyCopies || "manual");
       setCurrentSignerId(list[0].id);
       // A new document starts with recipients. A draft that already has
@@ -110,15 +112,16 @@ export default function Prepare() {
   const payload = useMemo(() => ({
     title,
     message,
-    signers: signers.map((s, i) => ({ ...s, order: i + 1 })),
+    signers: signers.map((s, i) => ({ ...s, order: i + 1, backup: s.backup ? { name: s.backup.name, email: s.backup.email } : null })),
     fields,
     cc,
     signingOrder,
     expiresAt: expiresAt || null,
     reminderDays,
+    backupAfterDays,
     verifyCopies,
     signEveryPage,
-  }), [title, message, signers, fields, cc, signingOrder, expiresAt, reminderDays, verifyCopies, signEveryPage]);
+  }), [title, message, signers, fields, cc, signingOrder, expiresAt, reminderDays, backupAfterDays, verifyCopies, signEveryPage]);
 
   const pageCount = (env && env.pageCount) || 1;
   // What the document shows: the placed boxes plus their every-page copies.
@@ -158,6 +161,14 @@ export default function Prepare() {
     const emails = signers.map((s) => s.email.trim().toLowerCase()).filter(Boolean);
     const repeated = emails.find((e, i) => emails.indexOf(e) !== i);
     if (repeated) list.push({ step: 1, text: `${repeated} is listed more than once.` });
+    signers.forEach((s, i) => {
+      const b = s.backup;
+      if (!b) return;
+      const who = s.name || `Recipient ${i + 1}`;
+      if (!b.name.trim() || !b.email.trim()) list.push({ step: 1, text: `${who}'s backup needs a name and an email address.` });
+      else if (!EMAIL_RE.test(b.email.trim())) list.push({ step: 1, text: `${b.email} is not a valid email address.` });
+      else if (emails.includes(b.email.trim().toLowerCase())) list.push({ step: 1, text: `${b.email} is already a recipient, so they can't also be ${who}'s backup.` });
+    });
     if (!fields.length) list.push({ step: 2, text: "Place at least one field on the document." });
     signers
       .filter((s) => s.role !== "approver" && fields.length && !fieldCount(s.id))
@@ -192,6 +203,10 @@ export default function Prepare() {
 
   function updateSigner(sid, patch) {
     setSigners((prev) => prev.map((s) => (s.id === sid ? { ...s, ...patch } : s)));
+  }
+
+  function updateBackup(sid, patch) {
+    setSigners((prev) => prev.map((s) => (s.id === sid ? { ...s, backup: patch && { ...(s.backup || { name: "", email: "" }), ...patch } } : s)));
   }
 
   function removeSigner(sid) {
@@ -413,6 +428,20 @@ export default function Prepare() {
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeSigner(s.id)}>Remove</button>
                     )}
                   </div>
+                  {s.backup ? (
+                    <div className="prep-backup">
+                      <span className="prep-backup-label">Backup if {s.name ? s.name.split(" ")[0] : "they"} {s.name ? "is" : "are"} away</span>
+                      <label className="sr-only" htmlFor={`bn-${s.id}`}>Name of the backup for recipient {i + 1}</label>
+                      <PeopleInput browse id={`bn-${s.id}`} className="input" placeholder="Backup's full name" value={s.backup.name} onChange={(v) => updateBackup(s.id, { name: v })} onPick={(p) => updateBackup(s.id, { name: p.name, email: p.email })} />
+                      <label className="sr-only" htmlFor={`be-${s.id}`}>Email of the backup for recipient {i + 1}</label>
+                      <PeopleInput id={`be-${s.id}`} className="input" type="email" placeholder="Backup's email" value={s.backup.email} onChange={(v) => updateBackup(s.id, { email: v })} onPick={(p) => updateBackup(s.id, { name: p.name, email: p.email })} />
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => updateBackup(s.id, null)}>Remove backup</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn btn-ghost btn-sm prep-backup-add" onClick={() => updateBackup(s.id, {})}>
+                      Add a backup signer
+                    </button>
+                  )}
                 </li>
               ))}
             </ol>
@@ -479,6 +508,18 @@ export default function Prepare() {
               <option value={0}>Never</option>
             </select>
             <div className="hint">Sent by email until they sign, at most 5 times. You can still remind them yourself at any time.</div>
+            {signers.some((s) => s.backup) && (
+              <>
+                <label className="label" htmlFor="prep-backup-days" style={{ marginTop: 12 }}>Send to the backup if not signed within</label>
+                <select id="prep-backup-days" className="input" style={{ maxWidth: 240 }} value={backupAfterDays} onChange={(e) => setBackupAfterDays(Number(e.target.value))}>
+                  <option value={1}>1 day</option>
+                  <option value={2}>2 days</option>
+                  <option value={3}>3 days</option>
+                  <option value={5}>5 days</option>
+                </select>
+                <div className="hint">Then either of them can sign, and the first signature counts. The backup can also hand it back.</div>
+              </>
+            )}
           </section>
         </div>
       )}
@@ -677,6 +718,9 @@ export default function Prepare() {
               <dt>Order</dt><dd>{signingOrder ? "One after another" : "Everyone at once"}</dd>
               <dt>Expires</dt><dd>{expiresAt ? new Date(`${expiresAt}T00:00:00`).toLocaleDateString() : "Never"}</dd>
               <dt>Reminders</dt><dd>{reminderText(reminderDays)}</dd>
+              {signers.some((s) => s.backup) && (
+                <><dt>Backups</dt><dd>Asked after {backupAfterDays} {backupAfterDays === 1 ? "day" : "days"} without a signature</dd></>
+              )}
               <dt>Copies</dt><dd>{(COPY_CHOICES.find((c) => c.id === verifyCopies) || COPY_CHOICES[1]).short}</dd>
             </dl>
           </section>
@@ -693,6 +737,7 @@ export default function Prepare() {
                   <span className="prep-review-person">
                     <strong>{s.name || "No name"}</strong>
                     <span className="meta">{s.email || "No email"}</span>
+                    {s.backup && <span className="meta">Backup: {s.backup.name || s.backup.email}</span>}
                   </span>
                   <span className="meta">
                     {s.role === "approver" ? "Approves" : "Signs"} · {fieldCount(s.id)} {fieldCount(s.id) === 1 ? "field" : "fields"}

@@ -106,6 +106,7 @@ export default function Sign() {
   const [declined, setDeclined] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showDecline, setShowDecline] = useState(false);
+  const [showHandBack, setShowHandBack] = useState(false);
   const [reason, setReason] = useState("");
   const [savedSig, setSavedSig] = useState({ signature: "", initials: "" });
   // "Save as my signature for next time", for people signed in as the signer.
@@ -140,7 +141,9 @@ export default function Sign() {
     return info.fields.map((f) => ({ ...f, value: values[f.id] || "" })).sort(byPosition);
   }, [info, values]);
 
-  const closed = done || declined || !info || info.waitingOnPrior || info.status !== "sent";
+  // A backup who handed the document back can no longer sign it.
+  const handedBack = !!(info && info.signer.status === "returned");
+  const closed = done || declined || handedBack || !info || info.waitingOnPrior || info.status !== "sent";
 
   function applyValue(val) {
     if (!active) return;
@@ -249,6 +252,20 @@ export default function Sign() {
     }
   }
 
+  async function handBack() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.handBack(token);
+      setShowHandBack(false);
+      setInfo((prev) => prev ? { ...prev, signer: { ...prev.signer, status: "returned" } } : prev);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function declineDoc() {
     setBusy(true);
     setError("");
@@ -296,6 +313,14 @@ export default function Sign() {
   const progress = listed.length ? Math.round((filledCount / listed.length) * 100) : 100;
   const isApprover = info.signer.role === "approver";
   const finishLabel = isApprover && !fields.length ? "Approve" : "Finish signing";
+  // This link is a backup's: they sign in place of someone else.
+  const standIn = info.standingInFor;
+  const firstName = (n) => String(n || "").split(" ")[0];
+  // Signed by someone else on this person's behalf (their backup), or, for a
+  // backup, signed by the person they stand in for.
+  const signedByBackup = !!(info.signedBy && info.signedBy.backup);
+  const signedByOther = done && ((standIn && !signedByBackup) || (!standIn && signedByBackup));
+  const signedOn = info.signer.signedAt ? new Date(info.signer.signedAt).toLocaleDateString() : "";
   const primaryLabel = busy ? "Submitting…" : nextField ? FIELD_ACTIONS[nextField.type] || "Next field" : finishLabel;
 
   function goTo(f) {
@@ -335,13 +360,20 @@ export default function Sign() {
           <div className="sign-bar-name">{info.title}</div>
           <div className="sign-bar-sub">
             {info.senderName ? `From ${info.senderName} · ` : ""}
-            {isApprover ? "Approving" : "Signing"} as {info.signer.name || info.signer.email}
+            {standIn
+              ? `${isApprover ? "Approving" : "Signing"} for ${standIn.name}, as their backup`
+              : `${isApprover ? "Approving" : "Signing"} as ${info.signer.name || info.signer.email}`}
           </div>
         </div>
         {canAct && <div className="sign-bar-progress">{progressBar}</div>}
-        {canAct && (
+        {canAct && !standIn && (
           <button type="button" className="sign-decline" disabled={busy} onClick={() => setShowDecline(true)}>
             Decline
+          </button>
+        )}
+        {canAct && standIn && (
+          <button type="button" className="sign-decline" disabled={busy} onClick={() => setShowHandBack(true)}>
+            Hand back
           </button>
         )}
         {canAct && (
@@ -377,6 +409,30 @@ export default function Sign() {
             </p>
           </div>
         )}
+        {canAct && standIn && (
+          <div className="card sign-backup-note" style={{ marginBottom: 16 }}>
+            <h3>You're {standIn.name}'s backup</h3>
+            <p className="meta">
+              {firstName(standIn.name)} hasn't signed this yet, so you can sign it for them. If {firstName(standIn.name)} is
+              back, choose Hand back and they'll be asked again. Whoever signs first completes it.
+            </p>
+          </div>
+        )}
+        {canAct && !standIn && info.backup && info.backup.status === "active" && (
+          <div className="card sign-backup-note" style={{ marginBottom: 16 }}>
+            <h3>{info.backup.name} can sign this for you</h3>
+            <p className="meta">
+              You hadn't signed yet, so it went to {firstName(info.backup.name)}, your backup. You can still sign it yourself:
+              whoever signs first completes it.
+            </p>
+          </div>
+        )}
+        {handedBack && (
+          <div className="card" style={{ marginBottom: 16 }}>
+            <h3>You handed this back to {standIn ? standIn.name : "them"}</h3>
+            <p className="meta">They've been emailed to sign it. Nothing more is needed from you.</p>
+          </div>
+        )}
         {declined && (
           <div className="card" style={{ marginBottom: 16 }}>
             <h3>{info.signer.status === "declined" ? "You declined this document" : "This envelope was declined"}</h3>
@@ -386,7 +442,30 @@ export default function Sign() {
             </p>
           </div>
         )}
-        {done && (
+        {signedByOther && (
+          <div className="card" style={{ marginBottom: 16 }}>
+            {standIn ? (
+              <>
+                <h3>{standIn.name} signed it themselves</h3>
+                <p className="meta">{firstName(standIn.name)} signed{signedOn ? ` on ${signedOn}` : ""}, so nothing more is needed from you.</p>
+              </>
+            ) : (
+              <>
+                <h3>Already signed for you</h3>
+                <p className="meta">
+                  {info.signedBy.name}, your backup, signed this for you{signedOn ? ` on ${signedOn}` : ""}. Nothing more is needed from you.
+                  {completed ? "" : " You'll get an email when everyone has signed."}
+                </p>
+              </>
+            )}
+            {completed && (
+              <div className="row" style={{ marginTop: 12 }}>
+                <a className="btn btn-primary" href={`/api/sign/${token}/download`}>Download signed PDF</a>
+              </div>
+            )}
+          </div>
+        )}
+        {done && !signedByOther && (
           <div className="card" style={{ marginBottom: 16 }}>
             <h3>Thank you, {info.signer.name}</h3>
             <p className="meta">
@@ -485,7 +564,7 @@ export default function Sign() {
                   <li key={s.id}>
                     <span>
                       {info.signingOrder ? `${s.order}. ` : ""}{s.name}
-                      {s.id === info.signer.id ? " (you)" : ""}
+                      {s.id === info.signer.id ? (standIn ? " (you're their backup)" : " (you)") : ""}
                     </span>
                     <span className={`chip ${tone}`}>{label}</span>
                   </li>
@@ -590,6 +669,26 @@ export default function Sign() {
             <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
               <button type="button" className="btn btn-ghost" onClick={() => { setActive(null); setError(""); }}>Cancel</button>
               <button type="button" className="btn btn-gold" onClick={saveField}>Adopt and continue</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showHandBack && standIn && (
+        <div className="modal-back" onClick={() => setShowHandBack(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="kicker">Hand back</div>
+            <h2 className="serif" style={{ margin: "6px 0 14px" }}>Give this back to {standIn.name}?</h2>
+            <p className="meta">
+              {firstName(standIn.name)} will be emailed to sign it, and this link will stop working for you. Do this if {firstName(standIn.name)} is back
+              and should sign it themselves.
+            </p>
+            {error && <div className="error">{error}</div>}
+            <div className="row" style={{ marginTop: 16, justifyContent: "flex-end" }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setShowHandBack(false)}>Keep it</button>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={handBack}>
+                {busy ? "Handing back…" : `Hand back to ${firstName(standIn.name)}`}
+              </button>
             </div>
           </div>
         </div>

@@ -584,11 +584,18 @@ function getEnvelope(id) {
 }
 
 function getByToken(token) {
+  if (!token) return null;
   for (const found of peek().envelopes) {
     const index = found.signers.findIndex((s) => s.token === token);
     if (index >= 0) {
       const envelope = own(found);
-      return { envelope, signer: envelope.signers[index] };
+      return { envelope, signer: envelope.signers[index], asBackup: false };
+    }
+    // A backup signer's own link acts for the recipient they stand in for.
+    const backup = found.signers.findIndex((s) => s.backup && s.backup.token === token);
+    if (backup >= 0) {
+      const envelope = own(found);
+      return { envelope, signer: envelope.signers[backup], asBackup: true };
     }
   }
   return null;

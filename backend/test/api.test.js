@@ -789,3 +789,185 @@ test("an admin can turn public sign-up off and on again, and nothing else change
   assert.equal(on.data.localSignup, true);
   await newUser("Signed Up Again");
 });
+// ------------------------------------------------------------ Backup signers
+
+// A sent envelope whose second recipient has a backup. Returns the envelope
+// as the owner sees it (with every link).
+async function withBackup(owner, other, backup, extra = {}) {
+  const created = await call("POST", "/api/envelopes/sample", { token: owner.token });
+  const [first] = created.data.signers;
+  const signers = [
+    { id: first.id, name: owner.name, email: owner.email, role: "signer" },
+    { id: "second", name: other.name, email: other.email, role: "signer", backup: { name: backup.name, email: backup.email } },
+  ];
+  const fields = [
+    { id: "f1", type: "signature", signerId: first.id, page: 1, x: 8, y: 72, w: 24, h: 8 },
+    { id: "f2", type: "name", signerId: "second", page: 1, x: 52, y: 72, w: 24, h: 6 },
+  ];
+  const saved = await call("PUT", `/api/envelopes/${created.data.id}`, { token: owner.token, body: { signers, fields, ...extra } });
+  assert.equal(saved.status, 200);
+  const sent = await send(owner, saved.data.id);
+  assert.equal(sent.status, 200);
+  return sent.data;
+}
+
+const second = (env) => env.signers.find((s) => s.id === "second");
+
+test("a backup is asked only after the delay, can sign in the recipient's place, and reminders then stop for that recipient", async () => {
+  const owner = await newUser("Backup Owner");
+  const other = await newUser("Away Recipient");
+  const backup = await newUser("Stand In");
+  const env = await withBackup(owner, other, backup, { backupAfterDays: 2 });
+  assert.equal(env.backupAfterDays, 2);
+  assert.equal(second(env).backup.status, "waiting");
+  assert.equal(second(env).backup.token, undefined, "no link until they are asked");
+  const start = Date.now();
+  const read = async () => (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+
+  await runAutoReminders(start + 1 * DAY);
+  assert.equal(second(await read()).backup.status, "waiting", "not before two days");
+  assert.equal((await call("GET", `/api/envelopes/${env.id}`, { token: backup.token })).status, 403, "the backup can't see it yet");
+  assert.equal((await call("GET", "/api/inbox", { token: backup.token })).data.length, 0);
+
+  await runAutoReminders(start + 2 * DAY + 1000);
+  const asked = await read();
+  const b = second(asked).backup;
+  assert.equal(b.status, "active");
+  assert.ok(b.token, "the owner sees the backup's link");
+  assert.ok(asked.audit.some((a) => /went to their backup, Stand In/.test(a.action)));
+  assert.ok(asked.audit.some((a) => /Emailed signing request to backup user\d+@example.com/.test(a.action)));
+
+  // The backup now has it on Home, with their own link.
+  const inbox = (await call("GET", "/api/inbox", { token: backup.token })).data;
+  assert.equal(inbox.length, 1);
+  assert.equal(second(inbox[0]).backup.token, b.token);
+  assert.equal(second(inbox[0]).token, undefined, "never the recipient's own link");
+  assert.equal((await call("GET", "/api/folders", { token: backup.token })).data.action, 1);
+
+  const page = (await call("GET", `/api/sign/${b.token}`)).data;
+  assert.equal(page.standingInFor.name, "Away Recipient");
+  assert.equal(page.signer.name, "Stand In");
+  assert.equal(page.signer.status, "pending");
+  const declined = await call("POST", `/api/sign/${b.token}/decline`, { body: { reason: "no" } });
+  assert.equal(declined.status, 400, "a backup signs or hands back, but doesn't decline");
+
+  const signed = await call("POST", `/api/sign/${b.token}`, { body: { values: { f2: "Stand In" } } });
+  assert.equal(signed.status, 200);
+  assert.equal(signed.data.completed, false, "the owner still has to sign");
+
+  // The recipient sees it was done for them, and can't sign it again.
+  const theirs = (await call("GET", `/api/sign/${second(asked).token}`)).data;
+  assert.equal(theirs.signer.status, "signed");
+  assert.equal(theirs.signedBy.name, "Stand In");
+  const again = await call("POST", `/api/sign/${second(asked).token}`, { body: { values: { f2: "Away Recipient" } } });
+  assert.equal(again.status, 400);
+  assert.match(again.data.error, /your backup, already signed this for you/);
+  const onHome = (await call("GET", "/api/inbox", { token: other.token })).data[0];
+  assert.equal(second(onHome).signedBy.name, "Stand In");
+
+  // Reminders now go to the owner only: nobody on the recipient's side.
+  await runAutoReminders(start + 10 * DAY);
+  const later = await read();
+  const lines = later.audit.filter((a) => /reminder/.test(a.action)).map((a) => a.action);
+  assert.ok(lines.length > 0);
+  assert.ok(lines.every((l) => !/Away Recipient|Stand In/.test(l)), lines.join(" | "));
+  assert.ok(later.audit.some((a) => a.actor === "Stand In" && /Signed the document for Away Recipient, as their backup/.test(a.action)));
+
+  // Once complete, the signed PDF and the verify page say who signed.
+  const done = await call("POST", `/api/sign/${env.signers[0].token}`, { body: { values: { f1: PNG } } });
+  assert.equal(done.data.completed, true);
+  const final = await read();
+  const info = (await call("GET", `/api/verify/${final.verifyCode}`)).data;
+  const row = info.signers.find((s) => s.name === "Away Recipient");
+  assert.equal(row.signedBy.name, "Stand In");
+  assert.equal((await call("GET", "/api/library", { token: backup.token })).data.length, 1);
+});
+
+test("the recipient can still sign while their backup is asked, and the backup's link then says so", async () => {
+  const owner = await newUser("Race Owner");
+  const other = await newUser("Back In Office");
+  const backup = await newUser("Ready Backup");
+  const env = await withBackup(owner, other, backup, { backupAfterDays: 1 });
+  await runAutoReminders(Date.now() + DAY + 1000);
+  const asked = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+  const b = second(asked).backup;
+  assert.equal(b.status, "active");
+
+  const own = await call("POST", `/api/sign/${second(asked).token}`, { body: { values: { f2: "Back In Office" } } });
+  assert.equal(own.status, 200);
+  const late = await call("POST", `/api/sign/${b.token}`, { body: { values: { f2: "Ready Backup" } } });
+  assert.equal(late.status, 400);
+  assert.match(late.data.error, /Back In Office has already signed it themselves/);
+  assert.equal((await call("GET", "/api/folders", { token: backup.token })).data.action, 0);
+});
+
+test("a backup can hand the document back: their link stops and the recipient is asked again", async () => {
+  const owner = await newUser("Handback Owner");
+  const other = await newUser("Returning Recipient");
+  const backup = await newUser("Kind Backup");
+  const env = await withBackup(owner, other, backup);
+  assert.equal(env.backupAfterDays, 2, "two days unless the sender picks another");
+  const start = Date.now();
+  await runAutoReminders(start + 2 * DAY + 1000);
+  const asked = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+  const b = second(asked).backup;
+
+  assert.equal((await call("POST", `/api/sign/${second(asked).token}/hand-back`)).status, 400, "only a backup hands back");
+  const back = await call("POST", `/api/sign/${b.token}/hand-back`);
+  assert.equal(back.status, 200);
+  await mailSettled();
+  const after = (await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data;
+  assert.equal(second(after).backup.status, "returned");
+  assert.equal(second(after).backup.token, undefined);
+  assert.ok(after.audit.some((a) => a.actor === "Kind Backup" && /Handed the document back to Returning Recipient/.test(a.action)));
+  assert.ok(after.audit.some((a) => /Emailed signing request to user\d+@example.com again/.test(a.action)));
+
+  const page = (await call("GET", `/api/sign/${b.token}`)).data;
+  assert.equal(page.signer.status, "returned");
+  const blocked = await call("POST", `/api/sign/${b.token}`, { body: { values: { f2: "Kind Backup" } } });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.data.error, /handed this back/);
+
+  // Not asked a second time, however long it waits.
+  await runAutoReminders(start + 9 * DAY);
+  assert.equal(second((await call("GET", `/api/envelopes/${env.id}`, { token: owner.token })).data).backup.status, "returned");
+  const own = await call("POST", `/api/sign/${second(asked).token}`, { body: { values: { f2: "Returning Recipient" } } });
+  assert.equal(own.status, 200);
+});
+
+test("a backup must be someone else with a real address, and copies keep the backup", async () => {
+  const owner = await newUser("Careful Owner");
+  const other = await newUser("Main Recipient");
+  const created = await call("POST", "/api/envelopes/sample", { token: owner.token });
+  const [first] = created.data.signers;
+  const fields = [
+    { id: "f1", type: "signature", signerId: first.id, page: 1, x: 8, y: 72, w: 24, h: 8 },
+    { id: "f2", type: "name", signerId: "second", page: 1, x: 52, y: 72, w: 24, h: 6 },
+  ];
+  const put = (backup, extra = {}) => call("PUT", `/api/envelopes/${created.data.id}`, {
+    token: owner.token,
+    body: {
+      signers: [
+        { id: first.id, name: owner.name, email: owner.email, role: "signer" },
+        { id: "second", name: other.name, email: other.email, role: "signer", backup },
+      ],
+      fields,
+      ...extra,
+    },
+  });
+  assert.equal((await put(null, { backupAfterDays: 4 })).status, 400, "only the listed delays");
+  await put({ name: "Me Again", email: owner.email });
+  const same = await send(owner, created.data.id);
+  assert.equal(same.status, 400);
+  assert.match(same.data.error, /already a recipient/);
+  await put({ name: "No Address", email: "not-an-email" });
+  assert.match((await send(owner, created.data.id)).data.error, /not a valid email/);
+
+  const ok = await put({ name: "Deputy", email: "deputy@example.com" }, { backupAfterDays: 3 });
+  assert.equal(second(ok.data).backup.email, "deputy@example.com");
+  const copy = await call("POST", `/api/envelopes/${created.data.id}/duplicate`, { token: owner.token });
+  assert.equal(copy.status, 201);
+  assert.equal(copy.data.backupAfterDays, 3);
+  assert.equal(copy.data.signers[1].backup.name, "Deputy");
+  assert.equal(copy.data.signers[1].backup.status, "waiting");
+});
